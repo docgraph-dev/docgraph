@@ -4,13 +4,13 @@ Any document in. Evidence-backed, version-aware knowledge graph out.
 
 DocGraph turns documents (PDF, DOCX, HTML, email, scans) into a governed knowledge graph:
 every fact carries verbatim evidence, every change carries history. Ask what a policy said
-on any date — and what the system knew when.
+on any date â€” and what the system knew when.
 
 ## Install
 
-    uv tool install docgraph
-    uv tool install "docgraph[pdf]"      # PDF/Office/scans via Docling
-    uv tool install "docgraph[serve]"    # MCP server
+    uv tool install docgraph-kg
+    uv tool install "docgraph-kg[pdf]"      # PDF/Office/scans via Docling
+    uv tool install "docgraph-kg[serve]"    # MCP server
 
 ## Quickstart
 
@@ -32,4 +32,4 @@ endpoint (local Ollama/vLLM or Azure OpenAI). Documents never leave your machine
 Early (v0.x): substring retrieval, heuristic supersession, mutating valid_to.
 Append-only history corrections and entity resolution are next.
 
-Apache-2.0 · https://docgraph.co.uk
+Apache-2.0 Â· https://docgraph.co.uk

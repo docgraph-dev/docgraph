@@ -544,7 +544,7 @@ wheels = [
 ]
 
 [[package]]
-name = "docgraph"
+name = "docgraph-kg"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [

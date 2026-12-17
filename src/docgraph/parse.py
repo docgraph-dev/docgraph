@@ -11,5 +11,5 @@ def parse(path: str) -> tuple[str, str]:
     try:
         from docling.document_converter import DocumentConverter
     except ImportError as e:
-        raise SystemExit("This format needs the pdf extra: uv add 'docgraph[pdf]'") from e
+        raise SystemExit("This format needs the pdf extra: uv add 'docgraph-kg[pdf]'") from e
     return DocumentConverter().convert(str(p)).document.export_to_markdown(), sha

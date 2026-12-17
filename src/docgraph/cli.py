@@ -50,7 +50,7 @@ def ask(
     """Query facts valid at a date, as known at a date."""
     rows = store.ask(store.connect(), term, as_of, known_at)
     for s, p, o, ev, doc, vf, vt in rows:
-        print(f"{s} —{p}→ {o}  [{doc}, valid {vf or '…'}→{vt or '…'}]")
+        print(f"{s} â€”{p}â†’ {o}  [{doc}, valid {vf or 'â€¦'}â†’{vt or 'â€¦'}]")
         print(f"    evidence: {ev[:120]}")
     print(f"{len(rows)} fact(s)")
 
@@ -68,7 +68,7 @@ def serve(db: Optional[str] = typer.Option(None, "--db", help="Path to graph.db"
     try:
         from .serve import build_server
     except ImportError:
-        raise SystemExit("MCP needs the serve extra: uv add 'docgraph[serve]'")
+        raise SystemExit("MCP needs the serve extra: uv add 'docgraph-kg[serve]'")
     build_server(db).run()
 
 
