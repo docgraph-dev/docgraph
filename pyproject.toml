@@ -1,0 +1,29 @@
+[project]
+name = "docgraph"
+version = "0.1.0"
+description = "Any document in. Evidence-backed, version-aware knowledge graph out."
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.11"
+dependencies = [
+    "typer>=0.12", "rich>=13", "pydantic>=2.7",
+    "openai>=1.40", "networkx>=3.3",
+]
+
+[project.optional-dependencies]
+pdf      = ["docling>=2.0"]
+postgres = ["psycopg[binary]>=3.2", "pgvector>=0.3"]
+serve    = ["mcp>=1.0", "fastapi>=0.115", "uvicorn>=0.30"]
+
+[project.scripts]
+docgraph = "docgraph.cli:app"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.8",
+]
