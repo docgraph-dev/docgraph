@@ -1,6 +1,6 @@
 [project]
 name = "docgraph-kg"
-version = "0.1.0"
+version = "0.1.1"
 description = "Any document in. Evidence-backed, version-aware knowledge graph out."
 readme = "README.md"
 license = "Apache-2.0"
