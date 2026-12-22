@@ -204,104 +204,9 @@ def ingest_paths(
 
         emb = embedder or get_embedder(settings)
         predicates = confidence.load_predicates()
-        path_by_doc = {d: str(p) for p, _, _, d in pending}
-
-        with ThreadPoolExecutor(max_workers=settings.concurrency) as pool:
-            note("metadata", 0, len(pending))
-            meta_t0 = time.perf_counter()
-            meta_futs = {
-                doc_id: pool.submit(
-                    _retry_llm,
-                    llm,
-                    md[:4000] + "\n[...]\n" + md[-2000:],
-                    DocMeta,
-                    "Extract document metadata. Use null when absent. Never guess dates.",
-                )
-                for _, md, _, doc_id in pending
-            }
-            for _, _, _, doc_id in pending:
-                emit("metadata", doc_id, path_by_doc[doc_id], started=True)
-            metas: dict[str, DocMeta] = {}
-            for i, (p, md, sha, doc_id) in enumerate(pending, 1):
-                try:
-                    metas[doc_id] = meta_futs[doc_id].result()
-                    m = metas[doc_id]
-                    emit(
-                        "metadata", doc_id, str(p),
-                        seconds=round(time.perf_counter() - meta_t0, 3),
-                        title=m.title, doc_type=m.doc_type,
-                        effective_from=m.effective_from, supersedes=m.supersedes,
-                    )
-                except Exception as e:
-                    reports.append(
-                        IngestReport(str(p), doc_id, "failed", reason=f"metadata: {e}")
-                    )
-                    emit("failed", doc_id, str(p), reason=f"metadata: {e}",
-                         stage_failed="metadata")
-                note("metadata", i, len(pending))
-
-            live = [(p, md, sha, d) for p, md, sha, d in pending if d in metas]
-            tasks = [
-                (d, ch)
-                for _, md, _, d in live
-                for ch in extract.chunks(md)
-            ]
-            chunks_per_doc: dict[str, int] = {}
-            for d, _ in tasks:
-                chunks_per_doc[d] = chunks_per_doc.get(d, 0) + 1
-            note("extract", 0, len(tasks))
-            extract_t0 = time.perf_counter()
-            chunk_futs = [
-                pool.submit(_extract_chunk, llm, ch, metas[d].doc_type) for d, ch in tasks
-            ]
-            for idx, (d, _) in enumerate(tasks, 1):
-                emit("extract", d, path_by_doc[d], chunk=idx,
-                     chunks=chunks_per_doc[d], started=True)
-            results: dict[str, list[ChunkExtraction]] = {d: [] for _, _, _, d in live}
-            chunk_errors: dict[str, list[str]] = {}
-            chunk_seen: dict[str, int] = {}
-            for i, ((d, _), fut) in enumerate(zip(tasks, chunk_futs), 1):
-                chunk_seen[d] = chunk_seen.get(d, 0) + 1
-                try:
-                    x = fut.result()
-                    results[d].append(x)
-                    emit(
-                        "extract", d, path_by_doc[d],
-                        chunk=chunk_seen[d], chunks=chunks_per_doc[d],
-                        relations=len(x.relations),
-                        seconds=round(time.perf_counter() - extract_t0, 3),
-                    )
-                except Exception as e:
-                    chunk_errors.setdefault(d, []).append(str(e))
-                    emit("extract", d, path_by_doc[d],
-                         chunk=chunk_seen[d], chunks=chunks_per_doc[d], error=str(e))
-                note("extract", i, len(tasks))
-
-        for p, md, sha, doc_id in live:
-            t0 = started[doc_id]
-            meta = metas[doc_id]
-            xs = results[doc_id]
-            emit("write", doc_id, str(p))
-            try:
-                n, ent_new = _write_doc(
-                    conn, doc_id, sha, p, meta, xs, emb, settings, predicates, events
-                )
-                conn.commit()
-                secs = round(time.perf_counter() - t0, 3)
-                reports.append(
-                    IngestReport(str(p), doc_id, "ingested", facts=n,
-                                 seconds=secs, errors=chunk_errors.get(doc_id, []))
-                )
-                emit("done", doc_id, str(p), facts=n, entities_new=ent_new,
-                     seconds=secs, chunk_errors=chunk_errors.get(doc_id, []))
-            except Exception as e:
-                conn.rollback()
-                secs = round(time.perf_counter() - t0, 3)
-                reports.append(
-                    IngestReport(str(p), doc_id, "failed", reason=str(e), seconds=secs)
-                )
-                emit("failed", doc_id, str(p), reason=str(e), stage_failed="write",
-                     seconds=secs)
+        reports.extend(
+            _process_batch(conn, pending, settings, emb, llm, predicates, emit, started, note)
+        )
         if any(r.status == "ingested" and r.facts for r in reports):
             # fresh planner stats immediately after bulk writes; without this the
             # visibility anti-join can pick a nested-loop plan sized for an empty table
@@ -310,7 +215,113 @@ def ingest_paths(
     return finish()
 
 
-def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, events=None) -> tuple[int, int]:
+def _process_batch(conn, pending, settings, emb, llm, predicates, emit, started, note):
+    """Shared parallel phases (metadata -> extract -> resolve/write), used by both
+    direct ingest and queue workers. emit(stage, doc_id, path, **detail) routes
+    events to the right run/job."""
+    reports: list[IngestReport] = []
+    path_by_doc = {d: str(p) for p, _, _, d in pending}
+
+    with ThreadPoolExecutor(max_workers=settings.concurrency) as pool:
+        note("metadata", 0, len(pending))
+        meta_t0 = time.perf_counter()
+        meta_futs = {
+            doc_id: pool.submit(
+                _retry_llm,
+                llm,
+                md[:4000] + "\n[...]\n" + md[-2000:],
+                DocMeta,
+                "Extract document metadata. Use null when absent. Never guess dates.",
+            )
+            for _, md, _, doc_id in pending
+        }
+        for _, _, _, doc_id in pending:
+            emit("metadata", doc_id, path_by_doc[doc_id], started=True)
+        metas: dict[str, DocMeta] = {}
+        for i, (p, md, sha, doc_id) in enumerate(pending, 1):
+            try:
+                metas[doc_id] = meta_futs[doc_id].result()
+                m = metas[doc_id]
+                emit(
+                    "metadata", doc_id, str(p),
+                    seconds=round(time.perf_counter() - meta_t0, 3),
+                    title=m.title, doc_type=m.doc_type,
+                    effective_from=m.effective_from, supersedes=m.supersedes,
+                )
+            except Exception as e:
+                reports.append(
+                    IngestReport(str(p), doc_id, "failed", reason=f"metadata: {e}")
+                )
+                emit("failed", doc_id, str(p), reason=f"metadata: {e}",
+                     stage_failed="metadata")
+            note("metadata", i, len(pending))
+
+        live = [(p, md, sha, d) for p, md, sha, d in pending if d in metas]
+        tasks = [
+            (d, ch)
+            for _, md, _, d in live
+            for ch in extract.chunks(md)
+        ]
+        chunks_per_doc: dict[str, int] = {}
+        for d, _ in tasks:
+            chunks_per_doc[d] = chunks_per_doc.get(d, 0) + 1
+        note("extract", 0, len(tasks))
+        extract_t0 = time.perf_counter()
+        chunk_futs = [
+            pool.submit(_extract_chunk, llm, ch, metas[d].doc_type) for d, ch in tasks
+        ]
+        for idx, (d, _) in enumerate(tasks, 1):
+            emit("extract", d, path_by_doc[d], chunk=idx,
+                 chunks=chunks_per_doc[d], started=True)
+        results: dict[str, list[ChunkExtraction]] = {d: [] for _, _, _, d in live}
+        chunk_errors: dict[str, list[str]] = {}
+        chunk_seen: dict[str, int] = {}
+        for i, ((d, _), fut) in enumerate(zip(tasks, chunk_futs), 1):
+            chunk_seen[d] = chunk_seen.get(d, 0) + 1
+            try:
+                x = fut.result()
+                results[d].append(x)
+                emit(
+                    "extract", d, path_by_doc[d],
+                    chunk=chunk_seen[d], chunks=chunks_per_doc[d],
+                    relations=len(x.relations),
+                    seconds=round(time.perf_counter() - extract_t0, 3),
+                )
+            except Exception as e:
+                chunk_errors.setdefault(d, []).append(str(e))
+                emit("extract", d, path_by_doc[d],
+                     chunk=chunk_seen[d], chunks=chunks_per_doc[d], error=str(e))
+            note("extract", i, len(tasks))
+
+    for p, md, sha, doc_id in live:
+        t0 = started[doc_id]
+        meta = metas[doc_id]
+        xs = results[doc_id]
+        emit("write", doc_id, str(p))
+        try:
+            n, ent_new = _write_doc(
+                conn, doc_id, sha, p, meta, xs, emb, settings, predicates, emit
+            )
+            conn.commit()
+            secs = round(time.perf_counter() - t0, 3)
+            reports.append(
+                IngestReport(str(p), doc_id, "ingested", facts=n,
+                             seconds=secs, errors=chunk_errors.get(doc_id, []))
+            )
+            emit("done", doc_id, str(p), facts=n, entities_new=ent_new,
+                 seconds=secs, chunk_errors=chunk_errors.get(doc_id, []))
+        except Exception as e:
+            conn.rollback()
+            secs = round(time.perf_counter() - t0, 3)
+            reports.append(
+                IngestReport(str(p), doc_id, "failed", reason=str(e), seconds=secs)
+            )
+            emit("failed", doc_id, str(p), reason=str(e), stage_failed="write",
+                 seconds=secs)
+    return reports
+
+
+def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emit=None) -> tuple[int, int]:
     conn.execute(
         "INSERT INTO pro_documents(id, sha256, path, title, doc_type, meta) "
         "VALUES (%s,%s,%s,%s,%s,%s::jsonb) "
@@ -365,16 +376,16 @@ def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, eve
     ).fetchall()]
 
     texts = [f"{r[0]} {r[1]} {r[2]}" for r in rows]
-    if events:
-        events.emit("embed", doc_id, str(path), started=True)
+    if emit:
+        emit("embed", doc_id, str(path), started=True)
     vecs = embed_cached(conn, emb, texts, settings.embed_batch)
     conn.executemany(
         "INSERT INTO pro_fact_vectors(fact_id, vec) VALUES (%s,%s) "
         "ON CONFLICT (fact_id) DO NOTHING",
         [(fid, db.vec_literal(vecs[text_sha(t)])) for fid, t in zip(ids, texts)],
     )
-    if events:
-        events.emit("embed", doc_id, str(path), vectors=len(ids), model=emb.model)
+    if emit:
+        emit("embed", doc_id, str(path), vectors=len(ids), model=emb.model)
     db.audit(conn, "ingest", {"doc_id": doc_id, "facts": len(rows), "supersedes_links":
                               sum(1 for r in rows if r[5] is not None)})
     return len(rows), ent_new

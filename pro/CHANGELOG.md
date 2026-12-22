@@ -28,5 +28,16 @@
   relationship drill-down with verbatim evidence. Works across processes:
   CLI ingestions appear live in every connected browser.
 - `bench`: synthetic write-throughput + hybrid-search latency benchmark.
+- Scale architecture: durable Postgres work queue (`pro enqueue`) + horizontally
+  scalable workers (`pro worker`, SKIP LOCKED claims, exponential-backoff retries,
+  dead-letter, sha256 idempotency, complexity hints, cross-filesystem path mapping);
+  one job = one dashboard run across the whole worker fleet; queue depth / docs-min /
+  worker panels on the dashboard; `pro queue` CLI.
+- Containers: `pro/Dockerfile` + full compose stack (pgvector, GPU vLLM with
+  Qwen2.5-3B-Instruct, team dashboard on 0.0.0.0:8000, replicated workers);
+  vLLM for production inference, Ollama stays the dev default; LLM call timeout
+  (`DOCGRAPH_PRO_LLM_TIMEOUT`) surfaces hung generations as failed documents.
+- `pro corpus`: reproducible benchmark corpus of real open-access medical research
+  papers (Europe PMC + NCBI efetch fallback, JATS → markdown).
 - Tests: 9 pure unit + 14 Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.

@@ -1,0 +1,144 @@
+"""Queue worker: claims batches via SKIP LOCKED and runs the shared parallel
+pipeline. Scale horizontally by running more workers (processes or containers);
+every worker emits dashboard events under the job id, so one enqueue batch is
+one live run for the whole team.
+"""
+
+import os
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from docgraph import parse
+
+from . import confidence, db, queue
+from .config import Settings
+from .embeddings import get_embedder
+from .events import EventEmitter
+from .pipeline import _make_llm, _process_batch
+
+
+def run_worker(
+    settings: Settings,
+    *,
+    worker_id: str | None = None,
+    batch: int = 16,
+    once: bool = False,
+    poll: float = 1.0,
+    idle_exit: int = 0,
+    log=print,
+) -> dict:
+    worker_id = worker_id or f"w-{uuid.uuid4().hex[:8]}"
+    emb = get_embedder(settings)
+    llm = _make_llm(settings)
+    predicates = confidence.load_predicates()
+    model = os.getenv("DOCGRAPH_MODEL", "qwen3:14b")
+    processed = failed = 0
+    idle = 0
+
+    while True:
+        with db.connection(settings) as conn:
+            queue.heartbeat(conn, worker_id, settings.concurrency, model, processed, failed)
+            items = queue.claim_batch(conn, worker_id, batch)
+            if not items:
+                idle += 1
+                if once or (idle_exit and idle >= idle_exit):
+                    break
+            else:
+                idle = 0
+                touched, n_done, n_fail = _run_batch(
+                    conn, items, settings, emb, llm, predicates, worker_id, log
+                )
+                processed += n_done
+                failed += n_fail
+                for job_id, emitter in touched.items():
+                    queue.maybe_finish_job(conn, job_id, emitter)
+                conn.commit()
+        if not items:
+            time.sleep(poll)
+    return {"worker_id": worker_id, "processed": processed, "failed": failed}
+
+
+def _run_batch(conn, items, settings, emb, llm, predicates, worker_id, log):
+    """Process one claimed batch; returns ({job_id: EventEmitter}, done, failed)."""
+    emitters: dict[str, EventEmitter] = {}
+    doc_job: dict[str, str] = {}
+    path_job: dict[str, str] = {}
+    for qid, job_id, path, sha, doc_id, complexity, attempts, max_attempts in items:
+        emitters.setdefault(job_id, EventEmitter(settings, job_id))
+        if doc_id:
+            doc_job[doc_id] = job_id
+        path_job[path] = job_id
+
+    def emit(stage, doc_id=None, path=None, **detail):
+        job = doc_job.get(doc_id) or path_job.get(path)
+        if job:
+            emitters[job].emit(stage, doc_id, path, **detail)
+
+    def note(stage, done, total):
+        pass
+
+    pending = []
+    started: dict[str, float] = {}
+    item_by_doc: dict[str, tuple] = {}
+    done_q: list[int] = []
+    fail_q: list[tuple[int, str]] = []
+
+    with ThreadPoolExecutor(max_workers=settings.concurrency) as pool:
+        futs = {}
+        for item in items:
+            qid, job_id, path, sha, doc_id, *_ = item
+            mapped = queue.map_path(path, settings)
+            futs[qid] = pool.submit(parse.parse, mapped)
+        for item in items:
+            qid, job_id, path, sha, doc_id, complexity, attempts, max_attempts = item
+            t0 = time.perf_counter()
+            try:
+                md, got_sha = futs[qid].result()
+            except Exception as e:
+                emit("failed", doc_id, path, reason=f"parse: {e}", stage_failed="parse")
+                fail_q.append((qid, f"parse: {e}"))
+                continue
+            if got_sha != sha:
+                emit("failed", doc_id, path, reason="file changed since enqueue",
+                     stage_failed="parse")
+                fail_q.append((qid, "file changed since enqueue"))
+                continue
+            emit("parse", doc_id, path, sha=sha, chars=len(md), complexity=complexity)
+            if conn.execute(
+                "SELECT 1 FROM pro_documents WHERE sha256 = %s", (sha,)
+            ).fetchone():
+                emit("skipped", doc_id, path, reason="unchanged (sha256)")
+                done_q.append(qid)
+                continue
+            pending.append((Path(queue.map_path(path, settings)), md, sha, doc_id))
+            started[doc_id] = t0
+            item_by_doc[doc_id] = item
+
+    reports = []
+    if pending:
+        reports = _process_batch(
+            conn, pending, settings, emb, llm, predicates, emit, started, note
+        )
+    for r in reports:
+        item = item_by_doc.get(r.doc_id)
+        if not item:
+            continue
+        if r.status == "ingested":
+            done_q.append(item[0])
+        else:
+            fail_q.append((item[0], r.reason or "unknown"))
+
+    for qid in done_q:
+        queue.finish_item(conn, qid, ok=True)
+    for qid, err in fail_q:
+        queue.finish_item(conn, qid, ok=False, error=err)
+    if any(r.status == "ingested" and r.facts for r in reports):
+        conn.execute("ANALYZE pro_facts, pro_fact_vectors")
+    conn.commit()
+    log(
+        f"[{worker_id}] batch {len(items)}: {len(done_q)} done, {len(fail_q)} failed/retry "
+        f"({len(pending)} extracted)"
+    )
+    return emitters, len(done_q), len(fail_q)

@@ -18,6 +18,7 @@ class Settings:
     pool_max: int = 16
     rrf_k: int = 60
     llm_timeout: int = 240
+    path_map: str = ""
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -31,4 +32,5 @@ class Settings:
             resolve_threshold=float(os.getenv("DOCGRAPH_PRO_RESOLVE_THRESHOLD", "0.85")),
             pool_max=int(os.getenv("DOCGRAPH_PRO_POOL_MAX", "16")),
             llm_timeout=int(os.getenv("DOCGRAPH_PRO_LLM_TIMEOUT", "240")),
+            path_map=os.getenv("DOCGRAPH_PRO_PATH_MAP", ""),
         )

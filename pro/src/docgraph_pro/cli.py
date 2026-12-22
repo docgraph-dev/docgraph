@@ -350,6 +350,88 @@ def reindex(
 
 
 @app.command()
+def enqueue(
+    ctx: typer.Context,
+    paths: list[str] = typer.Argument(..., help="Files or directories to queue"),
+    recursive: bool = typer.Option(False, "--recursive", "-r"),
+    force: bool = typer.Option(False, "--force", help="Queue even if sha256 already ingested"),
+    label: Optional[str] = typer.Option(None, "--label"),
+    priority: int = typer.Option(0, "--priority"),
+):
+    """Fast scan into the durable work queue (no LLM); workers do the extraction."""
+    from .queue import enqueue as enq
+
+    r = enq(paths, _settings(ctx), recursive=recursive, force=force,
+            label=label, priority=priority)
+    print(f"[bold]job {r['job_id']}[/]: {r['enqueued']} queued "
+          f"({r['duplicates']} duplicate, {r['already_ingested']} already ingested, "
+          f"{r['scanned']} scanned)")
+    print("[dim]watch live: /dashboard · start workers: docgraph pro worker[/]")
+
+
+@app.command()
+def worker(
+    ctx: typer.Context,
+    batch: int = typer.Option(16, "--batch", help="Items claimed per cycle"),
+    concurrency: Optional[int] = typer.Option(None, "--concurrency", "-c"),
+    worker_id: Optional[str] = typer.Option(None, "--id"),
+    once: bool = typer.Option(False, "--once", help="Process one batch and exit"),
+    poll: float = typer.Option(1.0, "--poll"),
+    idle_exit: int = typer.Option(0, "--idle-exit", help="Exit after N empty polls (0=forever)"),
+):
+    """Run a queue worker. Scale out by running more workers (processes/containers)."""
+    from .worker import run_worker
+
+    settings = _settings(ctx)
+    if concurrency:
+        settings = replace(settings, concurrency=concurrency)
+    print(f"[dim]worker starting · concurrency {settings.concurrency} · batch {batch}[/]")
+    try:
+        r = run_worker(settings, worker_id=worker_id, batch=batch, once=once,
+                       poll=poll, idle_exit=idle_exit)
+    except KeyboardInterrupt:
+        print("worker stopped")
+        return
+    print(f"worker {r['worker_id']}: {r['processed']} done, {r['failed']} failed")
+
+
+@app.command()
+def queue(ctx: typer.Context, as_json: bool = typer.Option(False, "--json")):
+    """Queue depth, throughput, active workers and recent jobs."""
+    from .queue import stats
+
+    s = stats(_settings(ctx))
+    if as_json:
+        print(jsonlib.dumps(s, indent=2))
+        return
+    q = s["queue"]
+    print(f"queue: {q.get('queued', 0)} queued · {q.get('claimed', 0)} claimed · "
+          f"{q.get('done', 0)} done · {q.get('dead', 0)} dead · "
+          f"{s['done_per_min']} done/min")
+    for w in s["workers"]:
+        print(f"  worker {w['id']} ({w['model']}, c={w['concurrency']}): "
+              f"{w['processed']} done, {w['failed']} failed, beat {w['last_beat'][11:19]}")
+    for j in s["jobs"]:
+        state = "finished" if j["finished_at"] else "running"
+        print(f"  job {j['job_id']} [{state}] {j['done']}/{j['total']} done, "
+              f"{j['dead']} dead — {j['label']}")
+
+
+@app.command()
+def corpus(
+    count: int = typer.Option(300, "--count"),
+    out: str = typer.Option("benchmarks/corpus/medical", "--out"),
+):
+    """Fetch real open-access medical papers (Europe PMC) as a benchmark corpus."""
+    import sys
+
+    from .corpus import main as corpus_main
+
+    sys.argv = ["corpus", "--count", str(count), "--out", out]
+    corpus_main()
+
+
+@app.command()
 def bench(
     ctx: typer.Context,
     facts: int = typer.Option(2000, "--facts"),

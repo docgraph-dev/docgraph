@@ -1,3 +1,11 @@
+# Full Pro stack: pgvector + vLLM (GPU) + team dashboard + scalable workers.
+#
+#   docker compose -f pro/docker-compose.yml up -d --build
+#   team dashboard:  http://<host>:8000/dashboard
+#   vLLM OpenAI API: http://<host>:8001/v1
+#
+# Scale workers:  docker compose -f pro/docker-compose.yml up -d --scale worker=4
+
 services:
   db:
     image: pgvector/pgvector:pg17
@@ -15,5 +23,89 @@ services:
       timeout: 3s
       retries: 15
 
+  vllm:
+    image: vllm/vllm-openai:latest
+    command:
+      - --model
+      - Qwen/Qwen2.5-3B-Instruct
+      - --served-model-name
+      - qwen2.5-3b
+      - --max-model-len
+      - "4096"
+      - --max-num-seqs
+      - "4"
+      - --gpu-memory-utilization
+      - "0.85"
+      - --kv-cache-memory
+      - "624926311"
+      - --enforce-eager
+      - --port
+      - "8000"
+    ports:
+      - "8001:8000"
+    ipc: host
+    volumes:
+      - hf_cache:/root/.cache/huggingface
+      - vllm_cache:/root/.cache/vllm
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5)"]
+      interval: 10s
+      timeout: 10s
+      retries: 90
+      start_period: 300s
+
+  dashboard:
+    build:
+      context: ..
+      dockerfile: pro/Dockerfile
+    image: docgraph-pro:latest
+    ports:
+      - "8000:8000"
+    environment:
+      DOCGRAPH_PRO_DSN: postgresql://docgraph:docgraph@db:5432/docgraph
+      DOCGRAPH_PRO_EMBED_PROVIDER: local
+    volumes:
+      - hf_cache:/root/.cache/huggingface
+    depends_on:
+      db:
+        condition: service_healthy
+    command: ["docgraph-pro", "serve-api", "--host", "0.0.0.0", "--port", "8000"]
+
+  worker:
+    build:
+      context: ..
+      dockerfile: pro/Dockerfile
+    image: docgraph-pro:latest
+    environment:
+      DOCGRAPH_PRO_DSN: postgresql://docgraph:docgraph@db:5432/docgraph
+      # Local benchmark engine: native llama-server on the host (port 8002).
+      # This Dell's driver caps WSL/GPU-PV compute at ~300 MHz; native CUDA boosts
+      # fully. On Linux servers point this back at http://vllm:8000/v1.
+      DOCGRAPH_BASE_URL: http://host.docker.internal:8002/v1
+      DOCGRAPH_MODEL: qwen2.5-3b
+      DOCGRAPH_API_KEY: EMPTY
+      DOCGRAPH_PRO_EMBED_PROVIDER: local
+      DOCGRAPH_PRO_CONCURRENCY: "4"
+      DOCGRAPH_PRO_LLM_TIMEOUT: "300"
+      DOCGRAPH_PRO_PATH_MAP: benchmarks/corpus=/data/corpus
+    volumes:
+      - ../benchmarks/corpus:/data/corpus:ro
+      - hf_cache:/root/.cache/huggingface
+    depends_on:
+      db:
+        condition: service_healthy
+    command: ["docgraph-pro", "worker", "--concurrency", "4", "--batch", "8"]
+    deploy:
+      replicas: 2
+
 volumes:
   docgraph_pro_pg:
+  hf_cache:
+  vllm_cache:

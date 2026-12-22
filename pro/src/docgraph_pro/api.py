@@ -183,6 +183,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def runs(limit: int = 20):
         return events.recent_runs(app.state.settings, limit)
 
+    @app.get("/queue/stats")
+    def queue_stats():
+        from . import queue
+
+        return queue.stats(app.state.settings)
+
+    @app.get("/workers")
+    def workers():
+        from . import queue
+
+        return queue.stats(app.state.settings)["workers"]
+
+    @app.post("/enqueue")
+    def enqueue(body: IngestBody, label: str | None = None, priority: int = 0):
+        from . import queue
+
+        return queue.enqueue(
+            body.paths, app.state.settings, recursive=body.recursive,
+            force=body.force, label=label, priority=priority,
+        )
+
     @app.get("/runs/{run_id}/events")
     def run_ev(run_id: str):
         return events.run_events(app.state.settings, run_id)

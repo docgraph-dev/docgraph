@@ -128,6 +128,15 @@
   <div class="kpi"><b id="k-time">0.0s</b>run time</div>
 </div>
 
+<div class="kpis" id="fleet" style="border-top:none">
+  <div class="kpi run"><b id="f-queued">0</b>queued</div>
+  <div class="kpi"><b id="f-claimed">0</b>in flight</div>
+  <div class="kpi ok"><b id="f-rate">0</b>docs/min</div>
+  <div class="kpi bad"><b id="f-dead">0</b>dead-letter</div>
+  <div class="kpi"><b id="f-workers">0</b>workers</div>
+  <div class="kpi" style="flex:1 1 260px"><b id="f-wlist" style="font-size:12px;font-weight:400;color:var(--ink2)">—</b>fleet</div>
+</div>
+
 <div id="banner"></div>
 
 <main>
@@ -141,8 +150,9 @@
       <tbody id="rows"></tbody>
     </table>
     <div class="empty" id="empty" hidden>
-      No ingestion runs yet. Start one with <code>docgraph pro ingest &lt;files&gt;</code>
-      or <code>POST /ingest</code> — it will appear here live.
+      No ingestion runs yet. Queue work with <code>docgraph pro enqueue &lt;files&gt; -r</code>
+      and run <code>docgraph pro worker</code> (or <code>docgraph pro ingest</code> directly)
+      — it will appear here live.
     </div>
   </div>
   <div class="legend" aria-hidden="true">
@@ -489,6 +499,28 @@ $("follow").addEventListener("change", (e) => {
   if (following && runs.length) selectRun(runs[0].run_id, false);
 });
 
+async function pollFleet() {
+  try {
+    const r = await fetch("/queue/stats");
+    if (!r.ok) return;
+    const s = await r.json();
+    const q = s.queue || {};
+    $("f-queued").textContent = q.queued || 0;
+    $("f-claimed").textContent = q.claimed || 0;
+    $("f-rate").textContent = s.done_per_min || 0;
+    $("f-dead").textContent = q.dead || 0;
+    const ws = s.workers || [];
+    $("f-workers").textContent = ws.length;
+    $("f-wlist").textContent = ws.map((w) =>
+      w.id + " (" + w.model + ", c" + w.concurrency + "): " + w.processed + " ok"
+    ).join(" · ") || "no active workers";
+    if (ws.length && !models.extraction_model) {
+      models.extraction_model = ws[0].model;
+      renderModels();
+    }
+  } catch (_) { /* fleet panel is best-effort */ }
+}
+
 (async function init() {
   try {
     await loadRuns();
@@ -499,6 +531,8 @@ $("follow").addEventListener("change", (e) => {
   }
   connect();
   setInterval(tick, 500);
+  pollFleet();
+  setInterval(pollFleet, 3000);
 })();
 </script>
 </body>

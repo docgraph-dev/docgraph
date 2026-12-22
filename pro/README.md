@@ -11,7 +11,7 @@ the `docgraph.plugins` entry point. Core is never modified and never hard-import
 ## Install
 
     # 1. Start Postgres + pgvector (any instance works; this is the quick way)
-    docker compose -f pro/docker-compose.yml up -d
+    docker compose -f pro/docker-compose.yml up -d db
 
     # 2. Install Pro (from this repo)
     uv pip install -e ./pro
@@ -20,6 +20,66 @@ the `docgraph.plugins` entry point. Core is never modified and never hard-import
 
     # 3. Create the schema (probes your embedder for the vector dimension)
     docgraph pro migrate
+
+## Scale: queue + workers (millions of documents/day)
+
+Direct `pro ingest` is the dev/small-batch path. For production volume, decouple
+scanning from extraction with the durable Postgres queue:
+
+    docgraph pro enqueue <files-or-dirs> -r --label "nightly batch"   # fast scan, no LLM
+    docgraph pro worker --concurrency 32 --batch 16                   # run many of these
+    docgraph pro queue                                                # depth, throughput, workers
+
+- **Horizontal scale**: any number of worker processes/containers claim batches with
+  `SELECT … FOR UPDATE SKIP LOCKED` — no coordination, no double processing.
+- **Idempotent**: queue keyed by sha256; already-ingested documents are skipped.
+- **Resilient**: retries with exponential backoff; dead-letter after `max_attempts`
+  with the error preserved; every state change is auditable.
+- **Complexity-aware**: items carry a simple/standard/dense hint and a priority.
+- **One job = one dashboard run**: all workers emit events under the job id, so the
+  team watches the whole fleet live (queue depth, docs/min, per-worker counters).
+- **Path mapping**: `DOCGRAPH_PRO_PATH_MAP=host/prefix=container/prefix` lets workers
+  in containers resolve paths enqueued from another filesystem view.
+
+Throughput math: ingestion is LLM-bound. Point workers at a **vLLM** cluster
+(`DOCGRAPH_BASE_URL`), scale workers and inference replicas together, and keep
+Postgres pooled. The queue makes every stage observable and every failure recoverable.
+
+## Inference: vLLM for production, Ollama for dev
+
+The full compose stack includes a GPU vLLM server (OpenAI-compatible):
+
+    docker compose -f pro/docker-compose.yml up -d --build
+    # team dashboard: http://<host>:8000/dashboard   (containerized, 0.0.0.0)
+    # vLLM API:       http://<host>:8001/v1          (Qwen2.5-3B-Instruct)
+    # scale workers:  docker compose -f pro/docker-compose.yml up -d --scale worker=4
+
+Workers use local ONNX embeddings (fastembed, CPU — no GPU contention). Ollama
+remains the default dev endpoint; any OpenAI-compatible server works.
+`DOCGRAPH_PRO_LLM_TIMEOUT` (default 240s) bounds hung generations so they surface
+as failed documents, not silent stalls. Workers also self-heal: claims orphaned
+by a dead worker are reclaimed after 15 minutes.
+
+**Windows laptop note (Dell Pro Precision / WSL2):** some driver/firmware combos
+cap GPU clocks for WSL/GPU-PV (container) compute — vLLM in Docker ran at ~42 tok/s
+aggregate while native CUDA boosted fully. The local benchmark therefore uses a
+**native llama-server** (llama.cpp, CUDA, OpenAI-compatible, JSON-schema grammars):
+
+    uv run python pro/scripts/fetch_engine.py     # llama-server + Qwen2.5-3B GGUF -> .docgraph/engine
+    .docgraph\engine\llama-server.exe --model .docgraph\engine\qwen2.5-3b-instruct-q4_k_m.gguf ^
+        --alias qwen2.5-3b --port 8002 --n-gpu-layers 99 --ctx-size 32768 --parallel 8 --jinja
+
+Workers point at `http://host.docker.internal:8002/v1` (see compose). Measured on
+this machine: ~22× the WSL vLLM throughput. On Linux servers use the vLLM service
+as configured — the cap does not exist there.
+
+## Benchmark corpus
+
+    docgraph pro corpus --count 300 --out benchmarks/corpus/medical
+
+Fetches real open-access medical research papers (Europe PMC search, NCBI efetch
+fallback; JATS XML → markdown) across oncogenomics, cardiology, neurology,
+immunology and pharmacology — a reproducible, high-complexity ingestion benchmark.
 
 ## Quickstart
 

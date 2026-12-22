@@ -343,6 +343,111 @@ def test_dashboard_api(conn, settings, docs, embedder, fake_llm, monkeypatch):
             assert got and got["run_id"] == em.run_id
 
 
+def test_enqueue_idempotent(conn, settings, docs):
+    from docgraph_pro import queue
+
+    r1 = queue.enqueue([str(p) for p in docs], settings, label="test-job")
+    assert r1["enqueued"] == 2 and r1["scanned"] == 2
+    r2 = queue.enqueue([str(p) for p in docs], settings)
+    assert r2["enqueued"] == 0 and r2["duplicates"] == 2
+    rows = conn.execute("SELECT complexity, status FROM pro_queue").fetchall()
+    assert all(s == "queued" for _, s in rows)
+    assert all(c == "simple" for c, _ in rows)  # tiny test docs
+
+
+def test_claim_skip_locked_disjoint(conn, settings, docs):
+    from docgraph_pro import db, queue
+
+    queue.enqueue([str(p) for p in docs], settings)
+    with db.connection(settings) as c1, db.connection(settings) as c2:
+        b1 = queue.claim_batch(c1, "w1", 1)
+        b2 = queue.claim_batch(c2, "w2", 1)
+    ids1 = {r[0] for r in b1}
+    ids2 = {r[0] for r in b2}
+    assert ids1 and ids2 and not (ids1 & ids2)
+    assert conn.execute(
+        "SELECT count(*) FROM pro_queue WHERE status='claimed'"
+    ).fetchone()[0] == 2
+
+
+def test_stale_claim_reclaimed(conn, settings, docs):
+    from docgraph_pro import db, queue
+
+    queue.enqueue([str(p) for p in docs], settings)
+    with db.connection(settings) as c1:
+        b1 = queue.claim_batch(c1, "w-dead", 2)
+    assert len(b1) == 2
+    conn.execute(
+        "UPDATE pro_queue SET claimed_at = now() - interval '20 minutes' WHERE status='claimed'"
+    )
+    conn.commit()
+    with db.connection(settings) as c2:
+        b2 = queue.claim_batch(c2, "w-live", 2)
+    assert {r[0] for r in b2} == {r[0] for r in b1}  # orphaned claims recovered
+
+
+def test_worker_end_to_end(conn, settings, docs, embedder, fake_llm, monkeypatch):
+    from docgraph_pro import queue
+    from docgraph_pro.worker import run_worker
+
+    monkeypatch.setattr("docgraph_pro.worker.get_embedder", lambda s: embedder)
+    r = queue.enqueue([str(p) for p in docs], settings, label="job")
+    res = run_worker(settings, worker_id="w-test", batch=10, once=True)
+    assert res["processed"] == 2 and res["failed"] == 0
+    statuses = dict(conn.execute(
+        "SELECT status, count(*) FROM pro_queue GROUP BY status"
+    ).fetchall())
+    assert statuses == {"done": 2}
+    assert conn.execute(
+        "SELECT finished_at FROM pro_jobs WHERE id = %s", (r["job_id"],)
+    ).fetchone()[0] is not None
+    stages = [e[0] for e in conn.execute(
+        "SELECT stage FROM pro_events WHERE run_id = %s ORDER BY id", (r["job_id"],)
+    ).fetchall()]
+    assert stages[0] == "run_start" and stages[-1] == "run_end"
+    assert "done" in stages and "embed" in stages
+    assert conn.execute("SELECT count(*) FROM pro_facts").fetchone()[0] == 2
+    assert conn.execute("SELECT count(*) FROM pro_workers").fetchone()[0] == 1
+
+
+def test_worker_retry_then_dead_letter(conn, settings, docs, embedder, monkeypatch):
+    from docgraph_pro import queue
+    from docgraph_pro.worker import run_worker
+
+    monkeypatch.setattr("docgraph_pro.worker.get_embedder", lambda s: embedder)
+
+    def boom(text, schema, system):
+        raise RuntimeError("always fails")
+
+    monkeypatch.setattr("docgraph_pro.worker._make_llm", lambda s: boom)
+    queue.enqueue([str(docs[0])], settings)
+    for _ in range(3):
+        conn.execute("UPDATE pro_queue SET retry_after = NULL WHERE status = 'queued'")
+        conn.commit()
+        run_worker(settings, worker_id="w-test", batch=10, once=True)
+    row = conn.execute("SELECT status, attempts, last_error FROM pro_queue").fetchone()
+    assert row[0] == "dead" and row[1] == 3 and "always fails" in row[2]
+
+
+def test_queue_stats_and_enqueue_api(conn, settings, docs, embedder, fake_llm, monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+
+    from docgraph_pro import api, queue
+
+    queue.enqueue([str(p) for p in docs], settings, label="api-job")
+    monkeypatch.setattr(api, "get_embedder", lambda s: FakeEmbedder())
+    application = api.create_app(settings)
+    with TestClient(application) as client:
+        s = client.get("/queue/stats").json()
+        assert s["queue"]["queued"] == 2
+        assert s["jobs"][0]["label"] == "api-job"
+        assert client.get("/workers").json() == []
+        extra = tmp_path / "extra.md"
+        extra.write_text("Title: Extra\nAll permanent staff are entitled to 25 days of annual leave per leave year.\n", encoding="utf-8")
+        r = client.post("/enqueue", json={"paths": [str(extra)]}).json()
+        assert r["enqueued"] == 1
+
+
 def test_mcp_server_tools(settings, monkeypatch):
     from docgraph_pro import mcp_ext
 

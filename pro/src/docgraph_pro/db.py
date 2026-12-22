@@ -123,6 +123,45 @@ CREATE TABLE IF NOT EXISTS pro_events (
     detail JSONB NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS idx_events_run ON pro_events (run_id, id);
+
+CREATE TABLE IF NOT EXISTS pro_jobs (
+    id TEXT PRIMARY KEY,
+    label TEXT,
+    total INT NOT NULL DEFAULT 0,
+    enqueued_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finished_at TIMESTAMPTZ
+);
+
+CREATE TABLE IF NOT EXISTS pro_queue (
+    id BIGSERIAL PRIMARY KEY,
+    job_id TEXT REFERENCES pro_jobs(id),
+    path TEXT NOT NULL,
+    sha256 TEXT UNIQUE NOT NULL,
+    doc_id TEXT,
+    complexity TEXT NOT NULL DEFAULT 'standard',
+    status TEXT NOT NULL DEFAULT 'queued',
+    priority INT NOT NULL DEFAULT 0,
+    attempts INT NOT NULL DEFAULT 0,
+    max_attempts INT NOT NULL DEFAULT 3,
+    retry_after TIMESTAMPTZ,
+    claimed_by TEXT,
+    claimed_at TIMESTAMPTZ,
+    last_error TEXT,
+    enqueued_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finished_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_queue_claim ON pro_queue (status, priority DESC, id);
+CREATE INDEX IF NOT EXISTS idx_queue_job ON pro_queue (job_id, status);
+
+CREATE TABLE IF NOT EXISTS pro_workers (
+    id TEXT PRIMARY KEY,
+    started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_beat TIMESTAMPTZ NOT NULL DEFAULT now(),
+    concurrency INT NOT NULL DEFAULT 8,
+    model TEXT,
+    processed INT NOT NULL DEFAULT 0,
+    failed INT NOT NULL DEFAULT 0
+);
 """
 
 # Effective status at known_at: latest review wins, else the fact's own status.
@@ -395,8 +434,8 @@ def truncate_all(conn: Connection) -> None:
     """Test/dev helper: empty every pro table (facts stay append-only in production)."""
     conn.execute(
         "TRUNCATE pro_fact_vectors, pro_reviews, pro_audit, pro_embeddings, "
-        "pro_aliases, pro_facts, pro_entities, pro_documents, pro_settings, pro_events "
-        "RESTART IDENTITY CASCADE"
+        "pro_aliases, pro_facts, pro_entities, pro_documents, pro_settings, pro_events, "
+        "pro_queue, pro_jobs, pro_workers RESTART IDENTITY CASCADE"
     )
     conn.commit()
 

@@ -80,3 +80,38 @@ def test_settings_env(monkeypatch):
     assert s.dsn == "postgresql://x/y"
     assert s.concurrency == 3
     assert s.embed_provider == "endpoint"
+
+
+def test_complexity_buckets():
+    from docgraph_pro.queue import complexity_of
+
+    assert complexity_of(1_000) == "simple"
+    assert complexity_of(50_000) == "standard"
+    assert complexity_of(500_000) == "dense"
+
+
+def test_map_path():
+    from docgraph_pro.queue import map_path
+
+    s = Settings(path_map="benchmarks/corpus=/data/corpus")
+    assert map_path("benchmarks\\corpus\\medical\\a.md", s) == "/data/corpus/medical/a.md"
+    assert map_path("benchmarks/corpus/medical/a.md", s) == "/data/corpus/medical/a.md"
+    assert map_path("/other/a.md", s) == "/other/a.md"
+    assert map_path("x.md", Settings()) == "x.md"
+
+
+def test_jats_clean():
+    from docgraph_pro.corpus import jats_clean
+
+    xml = (
+        b"<article><front><article-meta>"
+        b"<title-group><article-title>Test Paper</article-title></title-group>"
+        b"<article-id pub-id-type='doi'>10.1/x</article-id>"
+        b"</article-meta></front>"
+        b"<body><sec><title>Methods</title><p>We did things.</p></sec></body></article>"
+    )
+    md = jats_clean(xml, {"pmcid": "PMC1", "pubYear": "2024"})
+    assert "# Test Paper" in md
+    assert "## Methods" in md
+    assert "We did things." in md
+    assert "10.1/x" in md and "PMC1" in md
