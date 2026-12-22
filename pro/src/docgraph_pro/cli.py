@@ -59,11 +59,13 @@ def ingest(
     as_json: bool = typer.Option(False, "--json"),
 ):
     """Parallel, incremental ingestion with cached embeddings."""
+    from .events import EventEmitter
     from .pipeline import ingest_paths
 
     settings = _settings(ctx)
     if concurrency:
         settings = replace(settings, concurrency=concurrency)
+    events = EventEmitter(settings)
     console = Console()
     with Progress(console=console, disable=as_json) as prog:
         task = prog.add_task("ingest", total=None)
@@ -71,10 +73,13 @@ def ingest(
         def cb(stage, done, total):
             prog.update(task, description=stage, completed=done, total=total or None)
 
-        reports = ingest_paths(paths, settings, force=force, recursive=recursive, progress=cb)
+        reports = ingest_paths(paths, settings, force=force, recursive=recursive,
+                               progress=cb, events=events)
     if as_json:
-        print(jsonlib.dumps([vars(r) for r in reports], indent=2, default=str))
+        print(jsonlib.dumps({"run_id": events.run_id,
+                             "reports": [vars(r) for r in reports]}, indent=2, default=str))
         return
+    print(f"[dim]run {events.run_id} — watch live: docgraph pro serve-api → /dashboard[/]")
     for r in reports:
         if r.status == "ingested":
             print(f"[bold]{r.doc_id}[/] {r.path}: {r.facts} facts ({r.seconds}s)")

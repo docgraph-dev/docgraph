@@ -112,6 +112,17 @@ CREATE TABLE IF NOT EXISTS pro_settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS pro_events (
+    id BIGSERIAL PRIMARY KEY,
+    at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    run_id TEXT NOT NULL,
+    doc_id TEXT,
+    path TEXT,
+    stage TEXT NOT NULL,
+    detail JSONB NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_events_run ON pro_events (run_id, id);
 """
 
 # Effective status at known_at: latest review wins, else the fact's own status.
@@ -384,7 +395,8 @@ def truncate_all(conn: Connection) -> None:
     """Test/dev helper: empty every pro table (facts stay append-only in production)."""
     conn.execute(
         "TRUNCATE pro_fact_vectors, pro_reviews, pro_audit, pro_embeddings, "
-        "pro_aliases, pro_facts, pro_entities, pro_documents, pro_settings RESTART IDENTITY CASCADE"
+        "pro_aliases, pro_facts, pro_entities, pro_documents, pro_settings, pro_events "
+        "RESTART IDENTITY CASCADE"
     )
     conn.commit()
 

@@ -1,0 +1,505 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DocGraph Pro · Ingestion Monitor</title>
+<style>
+  :root {
+    --bg: #f8fafc; --panel: #ffffff; --line: #e2e8f0;
+    --ink: #0f172a; --ink2: #475569; --ink3: #94a3b8;
+    --run: #1d4ed8; --ok: #166534; --bad: #be123c; --warn: #b45309; --skip: #64748b;
+    --s1: #60a5fa; --s2: #3b82f6; --s3: #2563eb; --s4: #1e40af; --s5: #1e3a8a;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center;
+           padding: 14px 20px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 16px; margin: 0; font-weight: 650; }
+  header .sub { color: var(--ink2); font-size: 12px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; margin-right: 6px; }
+  .dot.live { background: var(--ok); } .dot.recon { background: var(--warn); }
+  #conn { font-size: 12px; color: var(--ink2); white-space: nowrap; }
+  .chips { display: flex; gap: 8px; flex-wrap: wrap; margin-left: auto; }
+  .chip { font-size: 12px; border: 1px solid var(--line); border-radius: 999px;
+          padding: 3px 10px; background: var(--bg); color: var(--ink2); }
+  .chip b { color: var(--ink); font-weight: 600; }
+  .kpis { display: flex; flex-wrap: wrap; gap: 18px; align-items: center;
+          padding: 12px 20px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  .kpi { font-size: 12px; color: var(--ink2); }
+  .kpi b { display: block; font-size: 20px; color: var(--ink); font-variant-numeric: tabular-nums; }
+  .kpi.ok b { color: var(--ok); } .kpi.bad b { color: var(--bad); }
+  .kpi.skip b { color: var(--skip); } .kpi.run b { color: var(--run); }
+  select, button { font: inherit; }
+  select { padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
+  label.follow { font-size: 12px; color: var(--ink2); display: flex; gap: 6px; align-items: center; }
+  .bar { flex: 1 1 160px; min-width: 140px; height: 8px; background: var(--line);
+         border-radius: 4px; overflow: hidden; }
+  .bar > i { display: block; height: 100%; background: var(--run); width: 0%; transition: width .4s; }
+  main { padding: 16px 20px 60px; }
+  .tablewrap { overflow-x: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+  table { border-collapse: collapse; width: 100%; min-width: 860px; }
+  caption { text-align: left; padding: 10px 14px; color: var(--ink2); font-size: 12px;
+            border-bottom: 1px solid var(--line); }
+  th, td { text-align: left; padding: 9px 14px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  th { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--ink2); font-weight: 600; }
+  tbody tr { cursor: pointer; } tbody tr:hover { background: #f1f5f9; }
+  tbody tr:last-child td { border-bottom: none; }
+  .doc { font-weight: 600; } .path { color: var(--ink3); font-size: 11px; max-width: 340px;
+         overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .badge { font-size: 11px; font-weight: 600; border-radius: 999px; padding: 2px 9px;
+           display: inline-block; border: 1px solid transparent; white-space: nowrap; }
+  .badge.running { color: var(--run); border-color: var(--run); background: #eff6ff; }
+  .badge.done    { color: var(--ok);  border-color: var(--ok);  background: #f0fdf4; }
+  .badge.failed  { color: var(--bad); border-color: var(--bad); background: #fff1f2; }
+  .badge.skipped { color: var(--skip); border-color: var(--skip); background: #f8fafc; }
+  .badge.queued  { color: var(--ink2); border-color: var(--line); background: var(--bg); }
+  .stage { font-size: 12px; color: var(--ink2); white-space: nowrap; }
+  .stage .pulse { display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+                  background: var(--run); margin-right: 6px; animation: p 1.2s infinite; }
+  @keyframes p { 0%,100% { opacity: 1; } 50% { opacity: .25; } }
+  .time, .facts { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .tl { display: flex; height: 10px; border-radius: 5px; overflow: hidden;
+        background: var(--line); min-width: 180px; max-width: 320px; }
+  .tl > i { display: block; height: 100%; }
+  .err { color: var(--bad); font-size: 12px; max-width: 300px; overflow: hidden;
+         text-overflow: ellipsis; white-space: nowrap; }
+  .warnnote { color: var(--warn); font-size: 11px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 14px; padding: 10px 4px; font-size: 12px; color: var(--ink2); }
+  .legend i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; margin-right: 5px; }
+  .empty { padding: 40px; text-align: center; color: var(--ink2); }
+  .empty code { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px; }
+  #banner { display: none; margin: 12px 20px 0; padding: 10px 14px; border-radius: 8px;
+            background: #fffbeb; border: 1px solid var(--warn); color: var(--warn); font-size: 13px; }
+  aside { position: fixed; top: 0; right: 0; height: 100%; width: min(560px, 100%);
+          background: var(--panel); border-left: 1px solid var(--line); box-shadow: -8px 0 24px rgba(15,23,42,.08);
+          transform: translateX(105%); transition: transform .2s; overflow-y: auto; z-index: 10; }
+  aside.open { transform: translateX(0); }
+  aside .head { display: flex; align-items: center; gap: 10px; padding: 14px 18px;
+                border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--panel); }
+  aside .head h2 { font-size: 14px; margin: 0; flex: 1; overflow-wrap: anywhere; }
+  aside .body { padding: 16px 18px 40px; }
+  aside h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .04em;
+             color: var(--ink2); margin: 20px 0 8px; }
+  .meta { font-size: 12px; color: var(--ink2); display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; }
+  .meta b { color: var(--ink); font-weight: 600; }
+  .ents { display: flex; flex-wrap: wrap; gap: 6px; }
+  .ent { font-size: 12px; border: 1px solid var(--line); background: var(--bg);
+         border-radius: 999px; padding: 3px 10px; }
+  .ent small { color: var(--ink3); }
+  .rel { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; }
+  .rel .spo { font-size: 13px; } .rel .spo b { font-weight: 650; }
+  .rel .pred { color: var(--run); font-weight: 600; }
+  .rel blockquote { margin: 6px 0; padding: 6px 10px; border-left: 3px solid var(--s2);
+                    background: var(--bg); color: var(--ink2); font-size: 12px; }
+  .rel .foot { font-size: 11px; color: var(--ink3); display: flex; gap: 10px; flex-wrap: wrap; }
+  .conf { font-weight: 600; color: var(--ink2); }
+  #close { border: 1px solid var(--line); background: var(--panel); border-radius: 6px;
+           padding: 4px 10px; cursor: pointer; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>DocGraph Pro · Ingestion Monitor</h1>
+    <div class="sub">Live view of every ingestion run — shared across the team</div>
+  </div>
+  <span id="conn"><span class="dot recon"></span>connecting…</span>
+  <div class="chips">
+    <span class="chip">extraction <b id="m-extract">—</b></span>
+    <span class="chip">embeddings <b id="m-embed">—</b></span>
+  </div>
+</header>
+
+<div class="kpis">
+  <div class="kpi">
+    <label class="sr" for="runsel">Ingestion run</label>
+    <select id="runsel"></select>
+    <label class="follow"><input type="checkbox" id="follow" checked> follow latest</label>
+  </div>
+  <div class="bar" aria-hidden="true"><i id="prog"></i></div>
+  <div class="kpi run"><b id="k-prog">0/0</b>documents</div>
+  <div class="kpi ok"><b id="k-done">0</b>succeeded</div>
+  <div class="kpi bad"><b id="k-failed">0</b>failed</div>
+  <div class="kpi skip"><b id="k-skipped">0</b>skipped</div>
+  <div class="kpi"><b id="k-facts">0</b>facts</div>
+  <div class="kpi"><b id="k-time">0.0s</b>run time</div>
+</div>
+
+<div id="banner"></div>
+
+<main>
+  <div class="tablewrap">
+    <table>
+      <caption id="cap">Documents in the selected run — click a row for its entities and relationships</caption>
+      <thead><tr>
+        <th>Document</th><th>Status</th><th>Stage</th><th>Time</th>
+        <th>Facts</th><th>Stage timeline</th><th>Notes</th>
+      </tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <div class="empty" id="empty" hidden>
+      No ingestion runs yet. Start one with <code>docgraph pro ingest &lt;files&gt;</code>
+      or <code>POST /ingest</code> — it will appear here live.
+    </div>
+  </div>
+  <div class="legend" aria-hidden="true">
+    <span><i style="background:var(--s1)"></i>parse</span>
+    <span><i style="background:var(--s2)"></i>metadata (LLM)</span>
+    <span><i style="background:var(--s3)"></i>extract (LLM)</span>
+    <span><i style="background:var(--s4)"></i>resolve + write</span>
+    <span><i style="background:var(--s5)"></i>embed</span>
+    <span style="margin-left:auto">timeline widths = share of document wall time</span>
+  </div>
+</main>
+
+<aside id="drawer" aria-label="Document detail">
+  <div class="head"><h2 id="d-title">Document</h2><button id="close">Close ✕</button></div>
+  <div class="body" id="d-body"></div>
+</aside>
+
+<script>
+"use strict";
+const STAGES = ["parse", "metadata", "extract", "write", "embed"];
+const SCOLOR = { parse: "var(--s1)", metadata: "var(--s2)", extract: "var(--s3)",
+                 write: "var(--s4)", embed: "var(--s5)" };
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g,
+  (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmtS = (ms) => (ms / 1000).toFixed(1) + "s";
+const fmtT = (iso) => new Date(iso).toLocaleTimeString();
+
+let runs = [], selRun = null, following = true;
+let docs = new Map(), models = {}, runStart = null, runEnd = null, totalFiles = 0;
+let lastId = 0, clockOffset = 0, openDoc = null;
+
+function serverNow() { return Date.now() - clockOffset; }
+function syncClock(iso) { clockOffset = Date.now() - Date.parse(iso); }
+
+function setConn(state) {
+  const el = $("conn");
+  el.innerHTML = state === "live"
+    ? '<span class="dot live"></span>live'
+    : '<span class="dot recon"></span>reconnecting…';
+}
+
+function resetRun() { docs = new Map(); runStart = null; runEnd = null; totalFiles = 0; }
+
+function closeStage(d, name, at) {
+  const st = d.stages[name];
+  if (st && !st.end) st.end = at;
+}
+function enterStage(d, name, at) {
+  for (const s of STAGES) if (s !== name) closeStage(d, s, at);
+  if (!d.stages[name]) d.stages[name] = { start: at };
+  d.stage = name;
+}
+
+function apply(ev) {
+  syncClock(ev.at);
+  const det = ev.detail || {};
+  if (ev.stage === "run_start") {
+    resetRun();
+    models = det; runStart = ev.at; totalFiles = det.files || 0;
+    for (const p of det.paths || []) {
+      docs.set("path:" + p, { path: p, status: "queued", stage: null, t0: ev.at,
+        tEnd: null, facts: null, meta: {}, chunks: null, reason: null,
+        chunkErrors: [], stages: {} });
+    }
+    renderModels(); renderAll(); return;
+  }
+  if (ev.stage === "run_end") { runEnd = ev.at; renderKpis(); return; }
+  const key = ev.doc_id || ("path:" + ev.path);
+  if (!ev.doc_id && !ev.path) return;
+  if (ev.doc_id && ev.path && docs.has("path:" + ev.path) && !docs.has(ev.doc_id)) {
+    docs.set(ev.doc_id, docs.get("path:" + ev.path));
+    docs.delete("path:" + ev.path);
+  }
+  let d = docs.get(key);
+  if (!d) {
+    d = { path: ev.path || ev.doc_id, status: "running", stage: null, t0: ev.at,
+          tEnd: null, facts: null, meta: {}, chunks: null, reason: null,
+          chunkErrors: [], stages: {} };
+    docs.set(key, d);
+  }
+  if (ev.path) d.path = ev.path;
+  if (d.status === "queued" && ev.stage !== "failed" && ev.stage !== "skipped")
+    d.status = "running";
+  switch (ev.stage) {
+    case "parse":
+      d.t0 = ev.at; enterStage(d, "parse", ev.at); break;
+    case "metadata":
+      enterStage(d, "metadata", ev.at);
+      if (!det.started)
+        d.meta = { title: det.title, doc_type: det.doc_type,
+                   effective_from: det.effective_from, supersedes: det.supersedes };
+      break;
+    case "extract":
+      enterStage(d, "extract", ev.at);
+      if (!det.started) {
+        d.chunks = { done: det.chunk, total: det.chunks };
+        if (det.error) d.chunkErrors.push(det.error);
+      }
+      break;
+    case "write": enterStage(d, "write", ev.at); break;
+    case "embed":
+      enterStage(d, "embed", ev.at);
+      if (det.model) { models.embed_actual = det.model; renderModels(); }
+      break;
+    case "done":
+      for (const s of STAGES) closeStage(d, s, ev.at);
+      d.status = "done"; d.stage = null; d.tEnd = ev.at;
+      d.facts = det.facts; d.seconds = det.seconds;
+      d.entitiesNew = det.entities_new;
+      if (det.chunk_errors && det.chunk_errors.length) d.chunkErrors = det.chunk_errors;
+      break;
+    case "failed":
+      for (const s of STAGES) closeStage(d, s, ev.at);
+      d.status = "failed"; d.stage = null; d.tEnd = ev.at;
+      d.reason = det.reason; d.seconds = det.seconds;
+      break;
+    case "skipped":
+      d.status = "skipped"; d.stage = null; d.tEnd = ev.at; d.reason = det.reason;
+      break;
+  }
+  renderAll();
+  if (openDoc === ev.doc_id && (ev.stage === "done" || ev.stage === "failed")) openDrawer(ev.doc_id);
+}
+
+function renderModels() {
+  $("m-extract").textContent = models.extraction_model
+    ? models.extraction_model + " @ " + (models.base_url || "?") : "—";
+  const em = models.embed_actual || models.embed_model || "—";
+  const prov = models.embed_provider ? " (" + models.embed_provider + ")" : "";
+  $("m-embed").textContent = em + prov;
+}
+
+function counts() {
+  let done = 0, failed = 0, skipped = 0, facts = 0;
+  for (const d of docs.values()) {
+    if (d.status === "done") { done++; facts += d.facts || 0; }
+    else if (d.status === "failed") failed++;
+    else if (d.status === "skipped") skipped++;
+  }
+  return { done, failed, skipped, facts };
+}
+
+function renderKpis() {
+  const c = counts();
+  const settled = c.done + c.failed + c.skipped;
+  const total = Math.max(totalFiles, docs.size);
+  $("k-prog").textContent = settled + "/" + total;
+  $("k-done").textContent = c.done;
+  $("k-failed").textContent = c.failed;
+  $("k-skipped").textContent = c.skipped;
+  $("k-facts").textContent = c.facts;
+  $("prog").style.width = (total ? (settled / total) * 100 : 0) + "%";
+  const end = runEnd ? Date.parse(runEnd) : serverNow();
+  $("k-time").textContent = runStart ? fmtS(end - Date.parse(runStart)) : "0.0s";
+}
+
+function timeline(d) {
+  const end = d.tEnd ? Date.parse(d.tEnd) : serverNow();
+  const t0 = Date.parse(d.t0);
+  const span = Math.max(end - t0, 1);
+  let html = "";
+  for (const s of STAGES) {
+    const st = d.stages[s];
+    if (!st) continue;
+    const e = st.end ? Date.parse(st.end) : end;
+    const w = Math.max(((e - Date.parse(st.start)) / span) * 100, 0);
+    if (w <= 0) continue;
+    const dur = fmtS(e - Date.parse(st.start));
+    html += '<i style="width:' + w.toFixed(2) + "%;background:" + SCOLOR[s] + '"' +
+            ' title="' + s + " · " + dur + '"></i>';
+  }
+  return '<div class="tl">' + html + "</div>";
+}
+
+function stageText(d) {
+  if (d.status === "queued") return "queued";
+  if (d.status === "running" && d.stage) {
+    let extra = "";
+    if (d.stage === "extract" && d.chunks)
+      extra = " · chunk " + d.chunks.done + "/" + d.chunks.total;
+    return '<span class="pulse"></span>' + esc(d.stage) + extra;
+  }
+  if (d.status === "done") return "complete";
+  if (d.status === "failed") return "stopped at " + esc(d.stage || "?");
+  return "—";
+}
+
+function renderRows() {
+  const tb = $("rows");
+  tb.innerHTML = "";
+  $("empty").hidden = docs.size > 0 || !selRun;
+  for (const [id, d] of docs) {
+    const tr = document.createElement("tr");
+    tr.dataset.doc = id;
+    const name = d.path.split(/[\\/]/).pop();
+    const elapsed = d.seconds != null ? fmtS(d.seconds * 1000)
+      : fmtS((d.tEnd ? Date.parse(d.tEnd) : serverNow()) - Date.parse(d.t0));
+    const notes = d.status === "failed"
+      ? '<span class="err" title="' + esc(d.reason) + '">' + esc(d.reason) + "</span>"
+      : d.status === "skipped" ? '<span class="stage">' + esc(d.reason || "") + "</span>"
+      : d.chunkErrors.length
+        ? '<span class="warnnote">⚠ ' + d.chunkErrors.length + " chunk error(s)</span>"
+        : d.meta.title ? '<span class="path">' + esc(d.meta.title) + "</span>" : "";
+    tr.innerHTML =
+      '<td><div class="doc">' + esc(name) + '</div><div class="path" title="' + esc(d.path) + '">' + esc(d.path) + "</div></td>" +
+      '<td><span class="badge ' + d.status + '">' + d.status + "</span></td>" +
+      '<td><span class="stage">' + stageText(d) + "</span></td>" +
+      '<td class="time">' + elapsed + "</td>" +
+      '<td class="facts">' + (d.facts != null ? d.facts : "—") + "</td>" +
+      "<td>" + timeline(d) + "</td>" +
+      "<td>" + notes + "</td>";
+    tr.addEventListener("click", () => openDrawer(id));
+    tb.appendChild(tr);
+  }
+}
+
+function renderAll() { renderKpis(); renderRows(); }
+
+function tick() {
+  if (!selRun) return;
+  renderKpis();
+  for (const tr of $("rows").children) {
+    const d = docs.get(tr.dataset.doc);
+    if (d && d.status === "running") {
+      tr.querySelector(".time").textContent = fmtS(serverNow() - Date.parse(d.t0));
+      const tl = tr.querySelector(".tl");
+      if (tl) tl.outerHTML = timeline(d);
+    }
+  }
+}
+
+async function loadRuns() {
+  const r = await fetch("/runs");
+  if (!r.ok) throw new Error("store not ready");
+  const data = await r.json();
+  runs = data.runs || [];
+  if (data.models && data.models.extraction_model) { models = data.models; renderModels(); }
+  const sel = $("runsel");
+  sel.innerHTML = "";
+  for (const run of runs) {
+    const o = document.createElement("option");
+    o.value = run.run_id;
+    o.textContent = fmtT(run.started) + " · " + run.run_id + " · " +
+      run.done + " ok / " + run.failed + " failed";
+    sel.appendChild(o);
+  }
+  if (!runs.length) { selRun = null; resetRun(); renderAll(); $("empty").hidden = false; return; }
+  const want = new URLSearchParams(location.search).get("run");
+  await selectRun(want && runs.some((r) => r.run_id === want) ? want : runs[0].run_id, false);
+}
+
+async function selectRun(runId, resetFollow) {
+  selRun = runId;
+  $("runsel").value = runId;
+  if (resetFollow) { following = false; $("follow").checked = false; }
+  const r = await fetch("/runs/" + encodeURIComponent(runId) + "/events");
+  const evs = await r.json();
+  resetRun();
+  for (const ev of evs) { lastId = Math.max(lastId, ev.id); apply(ev); }
+  renderAll();
+}
+
+function connect() {
+  const es = new EventSource("/events?after_id=" + lastId);
+  es.onopen = () => setConn("live");
+  es.onerror = () => setConn("recon");
+  es.addEventListener("ingest", (e) => {
+    const ev = JSON.parse(e.data);
+    lastId = Math.max(lastId, ev.id);
+    if (following && ev.stage === "run_start" && ev.run_id !== selRun) {
+      selRun = ev.run_id;
+      const o = document.createElement("option");
+      o.value = ev.run_id; o.textContent = fmtT(ev.at) + " · " + ev.run_id + " · running";
+      $("runsel").prepend(o); $("runsel").value = ev.run_id;
+      resetRun();
+    }
+    if (ev.run_id === selRun) apply(ev);
+  });
+}
+
+async function openDrawer(docId) {
+  openDoc = docId;
+  const d = docs.get(docId);
+  $("d-title").textContent = d ? d.path.split(/[\\/]/).pop() : docId;
+  const body = $("d-body");
+  body.innerHTML = '<p class="stage">loading…</p>';
+  $("drawer").classList.add("open");
+  let g = null;
+  try {
+    const r = await fetch("/documents/" + encodeURIComponent(docId) + "/graph");
+    if (r.ok) g = await r.json();
+  } catch (_) { /* offline / not ingested */ }
+  let html = "";
+  if (d) {
+    html += '<h3>Run status</h3><div class="meta">' +
+      "<span>status</span><b>" + esc(d.status) + "</b>" +
+      (d.reason ? "<span>reason</span><b>" + esc(d.reason) + "</b>" : "") +
+      (d.seconds != null ? "<span>wall time</span><b>" + fmtS(d.seconds * 1000) + "</b>" : "") +
+      (d.facts != null ? "<span>facts</span><b>" + d.facts + "</b>" : "") +
+      (d.entitiesNew != null ? "<span>new entities</span><b>" + d.entitiesNew + "</b>" : "") +
+      "</div>";
+    if (d.chunkErrors.length)
+      html += '<h3>Chunk errors</h3><ul>' +
+        d.chunkErrors.map((e) => "<li class='err'>" + esc(e) + "</li>").join("") + "</ul>";
+  }
+  if (g) {
+    const m = g.document.meta || {};
+    html += "<h3>Document</h3><div class='meta'>" +
+      "<span>title</span><b>" + esc(g.document.title || "—") + "</b>" +
+      "<span>type</span><b>" + esc(g.document.doc_type || "—") + "</b>" +
+      "<span>effective from</span><b>" + esc(m.effective_from || "—") + "</b>" +
+      "<span>supersedes</span><b>" + esc((m.supersedes || []).join(", ") || "—") + "</b>" +
+      "<span>ingested</span><b>" + esc(fmtT(g.document.ingested_at)) + "</b></div>";
+    html += "<h3>Entities (" + g.entities.length + ")</h3><div class='ents'>" +
+      (g.entities.map((e) => "<span class='ent'>" + esc(e.name) +
+        " <small>" + esc(e.type) + "</small></span>").join("") || "<span class='stage'>none</span>") +
+      "</div>";
+    html += "<h3>Relationships (" + g.relations.length + ")</h3>";
+    for (const rel of g.relations) {
+      html += "<div class='rel'><div class='spo'><b>" + esc(rel.subject) +
+        "</b> <span class='pred'>—" + esc(rel.predicate) + "→</span> <b>" +
+        esc(rel.object) + "</b></div>" +
+        "<blockquote>" + esc(rel.evidence) + "</blockquote>" +
+        "<div class='foot'><span class='conf'>confidence " +
+        Number(rel.confidence).toFixed(2) + "</span><span>valid " +
+        esc(rel.valid_from || "…") + " → " + esc(rel.valid_to || "…") +
+        "</span><span>" + esc(rel.status) + "</span><span>#" + rel.fact_id +
+        (rel.supersedes ? " supersedes #" + rel.supersedes : "") + "</span></div></div>";
+    }
+  } else if (d && d.status !== "done") {
+    html += "<p class='stage'>No graph yet — this document was " + esc(d.status) + ".</p>";
+  }
+  body.innerHTML = html;
+}
+
+$("close").addEventListener("click", () => { $("drawer").classList.remove("open"); openDoc = null; });
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") { $("drawer").classList.remove("open"); openDoc = null; }
+});
+$("runsel").addEventListener("change", (e) => selectRun(e.target.value, true));
+$("follow").addEventListener("change", (e) => {
+  following = e.target.checked;
+  if (following && runs.length) selectRun(runs[0].run_id, false);
+});
+
+(async function init() {
+  try {
+    await loadRuns();
+    $("banner").style.display = "none";
+  } catch (err) {
+    $("banner").textContent = "Store not reachable or not migrated — run: docgraph pro migrate (" + err.message + ")";
+    $("banner").style.display = "block";
+  }
+  connect();
+  setInterval(tick, 500);
+})();
+</script>
+</body>
+</html>

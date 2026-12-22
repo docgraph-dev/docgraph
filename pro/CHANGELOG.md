@@ -22,6 +22,11 @@
 - Graph analytics: PageRank, Louvain communities, shortest paths, neighborhoods;
   JSON + GraphML export of the temporally-visible graph.
 - Interfaces: REST API (FastAPI), extended MCP server (12 tools), rich CLI.
+- Live team dashboard (`/dashboard`): SSE stream over the append-only `pro_events`
+  log — models in use, per-document stage + elapsed time + stage timeline,
+  success/failure/skip with reasons, run history, and per-document entity /
+  relationship drill-down with verbatim evidence. Works across processes:
+  CLI ingestions appear live in every connected browser.
 - `bench`: synthetic write-throughput + hybrid-search latency benchmark.
 - Tests: 9 pure unit + 14 Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.

@@ -102,12 +102,32 @@ configured for core (`DOCGRAPH_BASE_URL` / `DOCGRAPH_API_KEY`, model
 | `DOCGRAPH_PRO_RESOLVE_THRESHOLD` | `0.85` | trigram auto-merge threshold |
 | `DOCGRAPH_PRO_POOL_MAX` | `16` | connection pool ceiling |
 
+## Live team dashboard
+
+    docgraph pro serve-api --host 0.0.0.0 --port 8000
+    # the team opens http://<host>:8000/dashboard
+
+Every ingestion — CLI, API, or scheduled job — writes stage events to the
+`pro_events` log; the dashboard tails them over Server-Sent Events, so everyone
+watches the same live view:
+
+- **Models in use**: extraction LLM + endpoint, embedding model + provider.
+- **Per document, live**: current stage (parse → metadata → extract → resolve/write
+  → embed), chunk progress, elapsed time ticking, stage-timeline bar showing each
+  phase's share of wall time.
+- **Outcomes**: succeeded / failed / skipped badges with reasons and chunk errors.
+- **Drill-down**: click any document to see the entities and relationships it
+  created — verbatim evidence, confidence, validity intervals, supersession links.
+- Run-history selector, replay for late joiners, auto-reconnect, follow-latest mode.
+
 ## REST API
 
 `GET /health` · `GET /search?q=&as_of=&known_at=&limit=&mode=` · `GET /history?term=` ·
-`GET /facts/{id}/history` · `GET /documents` · `GET /entities` ·
-`GET /analytics/{pagerank,communities,paths,neighbors}` · `POST /facts/{id}/correct` ·
-`POST /facts/{id}/review` · `POST /ingest` · `GET /audit`
+`GET /facts/{id}/history` · `GET /documents` · `GET /documents/{id}/graph` ·
+`GET /entities` · `GET /analytics/{pagerank,communities,paths,neighbors}` ·
+`POST /facts/{id}/correct` · `POST /facts/{id}/review` · `POST /ingest` ·
+`GET /audit` · `GET /dashboard` · `GET /events` (SSE) · `GET /runs` ·
+`GET /runs/{id}/events`
 
 ## Development
 

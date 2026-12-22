@@ -17,6 +17,7 @@ class Settings:
     resolve_threshold: float = 0.85
     pool_max: int = 16
     rrf_k: int = 60
+    llm_timeout: int = 240
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -29,4 +30,5 @@ class Settings:
             embed_batch=int(os.getenv("DOCGRAPH_PRO_EMBED_BATCH", "64")),
             resolve_threshold=float(os.getenv("DOCGRAPH_PRO_RESOLVE_THRESHOLD", "0.85")),
             pool_max=int(os.getenv("DOCGRAPH_PRO_POOL_MAX", "16")),
+            llm_timeout=int(os.getenv("DOCGRAPH_PRO_LLM_TIMEOUT", "240")),
         )

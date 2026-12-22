@@ -256,6 +256,93 @@ def test_rest_api(conn, settings, docs, embedder, fake_llm, monkeypatch):
         assert client.get("/audit").json()
 
 
+def test_events_emitted_for_run(conn, settings, docs, embedder, fake_llm):
+    from docgraph_pro.events import EventEmitter, read_events, recent_runs, run_events
+
+    em = EventEmitter(settings)
+    reports = ingest_paths([str(p) for p in docs], settings, embedder=embedder, events=em)
+    assert all(r.status == "ingested" for r in reports)
+    evs = run_events(settings, em.run_id)
+    stages = [e["stage"] for e in evs]
+    assert stages[0] == "run_start" and stages[-1] == "run_end"
+    # start + completion events per phase (1 chunk per doc here)
+    for stage, n in (("parse", 2), ("metadata", 4), ("extract", 4),
+                     ("write", 2), ("embed", 4), ("done", 2)):
+        assert stages.count(stage) == n
+    starts = [e for e in evs if e["stage"] == "metadata" and e["detail"].get("started")]
+    assert len(starts) == 2
+    assert [e["id"] for e in evs] == sorted(e["id"] for e in evs)
+    start = evs[0]["detail"]
+    assert start["files"] == 2 and start["extraction_model"]
+    done = [e for e in evs if e["stage"] == "done"]
+    assert all(e["detail"]["facts"] == 1 for e in done)
+    assert read_events(settings, after_id=evs[-1]["id"]) == []
+    runs = recent_runs(settings)["runs"]
+    assert runs[0]["run_id"] == em.run_id and runs[0]["done"] == 2
+
+
+def test_failed_and_skipped_events(conn, settings, docs, embedder, fake_llm, tmp_path, monkeypatch):
+    from docgraph_pro.events import EventEmitter, run_events
+
+    em = EventEmitter(settings)
+    ingest_paths([str(p) for p in docs], settings, embedder=embedder, events=em)
+    again = ingest_paths([str(p) for p in docs], settings, embedder=embedder, events=em)
+    assert all(r.status == "skipped" for r in again)
+
+    boom = tmp_path / "boom.md"
+    boom.write_text("Title: BOOM\nEffective from: 2026-01-01\nBOOM text\n", encoding="utf-8")
+
+    def exploding_llm(text, schema, system):
+        if "BOOM" in text:
+            raise RuntimeError("model exploded")
+        return fake_llm(text, schema, system)
+
+    em2 = EventEmitter(settings)
+    reports = ingest_paths([str(boom)], settings, embedder=embedder,
+                           llm=exploding_llm, events=em2)
+    assert reports[0].status == "failed"
+    evs = run_events(settings, em2.run_id)
+    failed = [e for e in evs if e["stage"] == "failed"]
+    assert failed and "model exploded" in failed[0]["detail"]["reason"]
+    skipped = [e for e in run_events(settings, em.run_id) if e["stage"] == "skipped"]
+    assert len(skipped) == 2
+
+
+def test_dashboard_api(conn, settings, docs, embedder, fake_llm, monkeypatch):
+    import json as jsonlib
+
+    from fastapi.testclient import TestClient
+
+    from docgraph_pro import api
+    from docgraph_pro.events import EventEmitter
+
+    em = EventEmitter(settings)
+    ingest_paths([str(p) for p in docs], settings, embedder=embedder, events=em)
+    monkeypatch.setattr(api, "get_embedder", lambda s: FakeEmbedder())
+    application = api.create_app(settings)
+    with TestClient(application) as client:
+        page = client.get("/dashboard")
+        assert page.status_code == 200 and "Ingestion Monitor" in page.text
+        runs = client.get("/runs").json()
+        assert runs["runs"][0]["run_id"] == em.run_id
+        evs = client.get(f"/runs/{em.run_id}/events").json()
+        assert evs[0]["stage"] == "run_start"
+        doc_id = conn.execute("SELECT id FROM pro_documents LIMIT 1").fetchone()[0]
+        g = client.get(f"/documents/{doc_id}/graph").json()
+        assert g["document"]["id"] == doc_id
+        assert g["entities"] and g["relations"]
+        assert g["relations"][0]["evidence"]
+        assert client.get("/documents/doc:nope/graph").status_code == 404
+        with client.stream("GET", f"/events?after_id={evs[-1]['id'] - 1}") as r:
+            assert r.status_code == 200
+            got = None
+            for line in r.iter_lines():
+                if line.startswith("data:"):
+                    got = jsonlib.loads(line[5:].strip())
+                    break
+            assert got and got["run_id"] == em.run_id
+
+
 def test_mcp_server_tools(settings, monkeypatch):
     from docgraph_pro import mcp_ext
 

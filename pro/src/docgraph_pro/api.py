@@ -1,13 +1,24 @@
-"""REST API over the Pro store. Run: docgraph pro serve-api."""
+"""REST API over the Pro store. Run: docgraph pro serve-api.
 
+Includes the live team dashboard (/dashboard) backed by the pro_events log:
+ingestions from any process (CLI, API, jobs) stream to every connected browser.
+"""
+
+import asyncio
+import json
 from contextlib import asynccontextmanager
+from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
+from sse_starlette.sse import EventSourceResponse
+from starlette.concurrency import run_in_threadpool
 
-from . import analytics, db, history, search
+from . import analytics, db, events, history, search
 from .config import Settings
 from .embeddings import get_embedder
+from .events import EventEmitter
 from .pipeline import ingest_paths
 
 
@@ -150,15 +161,90 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/ingest")
     def ingest(body: IngestBody):
+        emitter = EventEmitter(app.state.settings)
         reports = ingest_paths(
             body.paths, app.state.settings,
             force=body.force, recursive=body.recursive, embedder=app.state.embedder,
+            events=emitter,
         )
-        return [vars(r) for r in reports]
+        return {"run_id": emitter.run_id, "reports": [vars(r) for r in reports]}
 
     @app.get("/audit")
     def audit(limit: int = 50):
         with conn() as c:
             return history.audit_log(c, limit)
+
+    @app.get("/dashboard", response_class=HTMLResponse)
+    def dashboard():
+        html = Path(__file__).parent / "static" / "dashboard.html"
+        return HTMLResponse(html.read_text(encoding="utf-8"))
+
+    @app.get("/runs")
+    def runs(limit: int = 20):
+        return events.recent_runs(app.state.settings, limit)
+
+    @app.get("/runs/{run_id}/events")
+    def run_ev(run_id: str):
+        return events.run_events(app.state.settings, run_id)
+
+    @app.get("/documents/{doc_id}/graph")
+    def doc_graph(doc_id: str):
+        with conn() as c:
+            doc = c.execute(
+                "SELECT id, title, doc_type, path, meta, ingested_at "
+                "FROM pro_documents WHERE id = %s",
+                (doc_id,),
+            ).fetchone()
+            if not doc:
+                raise HTTPException(404, f"No document {doc_id}")
+            facts = c.execute(
+                "SELECT id, subject, predicate, object, evidence, valid_from, valid_to, "
+                "confidence, status, supersedes, recorded_at "
+                "FROM pro_facts WHERE doc_id = %s ORDER BY id",
+                (doc_id,),
+            ).fetchall()
+            names = sorted({f[1] for f in facts} | {f[3] for f in facts})
+            ents = c.execute(
+                "SELECT canonical, type FROM pro_entities WHERE canonical = ANY(%s) "
+                "ORDER BY canonical",
+                (names,),
+            ).fetchall()
+        return {
+            "document": {
+                "id": doc[0], "title": doc[1], "doc_type": doc[2], "path": doc[3],
+                "meta": doc[4], "ingested_at": doc[5].isoformat(),
+            },
+            "entities": [{"name": n, "type": t} for n, t in ents],
+            "relations": [
+                {"fact_id": i, "subject": s, "predicate": p, "object": o,
+                 "evidence": ev,
+                 "valid_from": vf.isoformat() if vf else None,
+                 "valid_to": vt.isoformat() if vt else None,
+                 "confidence": conf, "status": st, "supersedes": sup,
+                 "recorded_at": rec.isoformat()}
+                for i, s, p, o, ev, vf, vt, conf, st, sup, rec in facts
+            ],
+        }
+
+    @app.get("/events")
+    async def event_stream(request: Request, after_id: int = 0):
+        last = int(request.headers.get("last-event-id") or after_id)
+
+        async def gen():
+            nonlocal last
+            while True:
+                if await request.is_disconnected():
+                    break
+                rows = await run_in_threadpool(
+                    events.read_events, app.state.settings, last, 500
+                )
+                for r in rows:
+                    last = r["id"]
+                    yield {"id": str(r["id"]), "event": "ingest", "data": json.dumps(r)}
+                if not rows:
+                    yield {"comment": "hb"}
+                await asyncio.sleep(0.4)
+
+        return EventSourceResponse(gen())
 
     return app
