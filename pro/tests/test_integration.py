@@ -1,0 +1,269 @@
+"""Integration tests against Postgres + pgvector (skipped when unreachable).
+
+Run a local store with: docker compose -f pro/docker-compose.yml up -d
+"""
+
+import pytest
+
+from docgraph_pro import analytics, db, history, resolve, search
+from docgraph_pro.pipeline import ingest_paths
+
+from conftest import TEST_DIM, FakeEmbedder, requires_pg
+
+pytestmark = requires_pg
+
+DOC_2025 = """Title: Annual Leave Policy 2025
+Effective from: 2025-04-01
+All permanent staff are entitled to 25 days of annual leave per leave year.
+"""
+DOC_2026 = """Title: Annual Leave Policy 2026
+Effective from: 2026-04-01
+Supersedes: Annual Leave Policy 2025
+All permanent staff are entitled to 27 days of annual leave per leave year.
+"""
+
+
+@pytest.fixture
+def docs(tmp_path):
+    a = tmp_path / "leave-2025.md"
+    b = tmp_path / "leave-2026.md"
+    a.write_text(DOC_2025, encoding="utf-8")
+    b.write_text(DOC_2026, encoding="utf-8")
+    return a, b
+
+
+def _ingest(conn, settings, docs, embedder, fake_llm, force=False):
+    return ingest_paths(
+        [str(p) for p in docs], settings, embedder=embedder, force=force
+    )
+
+
+def _objects(conn, term, as_of=None, known_at=None):
+    hits = search.text_search(conn, term, as_of, known_at, 50)
+    return [h.object for h in hits]
+
+
+def test_ingest_and_temporal_supersession(conn, settings, docs, embedder, fake_llm):
+    reports = _ingest(conn, settings, docs, embedder, fake_llm)
+    assert all(r.status == "ingested" for r in reports)
+    assert sum(r.facts for r in reports) == 2
+
+    assert _objects(conn, "annual leave", as_of="2026-03-03") == ["25 days annual leave"]
+    assert _objects(conn, "annual leave", as_of="2026-06-01") == ["27 days annual leave"]
+
+    old = conn.execute(
+        "SELECT valid_to, status FROM pro_facts WHERE object = '25 days annual leave'"
+    ).fetchone()
+    assert old == (None, "candidate")  # append-only: old row never mutated
+    link = conn.execute(
+        "SELECT supersedes FROM pro_facts WHERE object = '27 days annual leave'"
+    ).fetchone()[0]
+    assert link is not None
+
+
+def test_incremental_skip_unchanged(conn, settings, docs, embedder, fake_llm):
+    _ingest(conn, settings, docs, embedder, fake_llm)
+    again = _ingest(conn, settings, docs, embedder, fake_llm)
+    assert all(r.status == "skipped" for r in again)
+    forced = _ingest(conn, settings, docs, embedder, fake_llm, force=True)
+    assert all(r.status == "ingested" for r in forced)
+
+
+def test_known_at_time_travel(conn, settings, docs, embedder, fake_llm):
+    _ingest(conn, settings, docs, embedder, fake_llm)
+    conn.execute(
+        "UPDATE pro_facts SET recorded_at = '2025-04-02T09:00:00+00:00' "
+        "WHERE object = '25 days annual leave'"
+    )
+    conn.execute(
+        "UPDATE pro_facts SET recorded_at = '2026-04-02T09:00:00+00:00' "
+        "WHERE object = '27 days annual leave'"
+    )
+    conn.commit()
+    assert _objects(conn, "annual leave", as_of="2026-06-01",
+                    known_at="2026-04-01T00:00:00+00:00") == ["25 days annual leave"]
+    assert _objects(conn, "annual leave", as_of="2026-06-01",
+                    known_at="2026-04-03T00:00:00+00:00") == ["27 days annual leave"]
+
+
+def test_correction_is_append_only(conn, settings, docs, embedder, fake_llm):
+    _ingest(conn, settings, docs, embedder, fake_llm)
+    # backdate ingestion so "before the correction" is a well-defined instant
+    conn.execute("UPDATE pro_facts SET recorded_at = '2026-04-02T09:00:00+00:00'")
+    conn.commit()
+    fid = conn.execute(
+        "SELECT id FROM pro_facts WHERE object = '27 days annual leave'"
+    ).fetchone()[0]
+    before = conn.execute(
+        "SELECT object, valid_to, status, recorded_at FROM pro_facts WHERE id = %s", (fid,)
+    ).fetchone()
+
+    new = history.correct_fact(
+        conn, fid, object="28 days annual leave", valid_from="2026-07-01", reason="amendment"
+    )
+    after = conn.execute(
+        "SELECT object, valid_to, status, recorded_at FROM pro_facts WHERE id = %s", (fid,)
+    ).fetchone()
+    assert before == after  # history immutable
+
+    assert _objects(conn, "annual leave", as_of="2026-06-01") == ["27 days annual leave"]
+    assert _objects(conn, "annual leave", as_of="2026-08-01") == ["28 days annual leave"]
+
+    assert _objects(conn, "annual leave", as_of="2026-08-01",
+                    known_at="2026-05-01T00:00:00+00:00") == ["27 days annual leave"]
+    chain = history.fact_history(conn, new)
+    assert [c["object"] for c in chain] == [
+        "25 days annual leave", "27 days annual leave", "28 days annual leave"
+    ]
+    assert chain[-1]["supersedes"] == fid
+
+
+def test_review_reject_and_accept(conn, settings, docs, embedder, fake_llm):
+    _ingest(conn, settings, docs, embedder, fake_llm)
+    fid = conn.execute(
+        "SELECT id FROM pro_facts WHERE object = '27 days annual leave'"
+    ).fetchone()[0]
+    history.review_fact(conn, fid, "rejected", "wrong source")
+    # rejecting a successor revives its predecessor
+    assert _objects(conn, "annual leave", as_of="2026-06-01") == ["25 days annual leave"]
+    history.review_fact(conn, fid, "accepted", "verified")
+    assert _objects(conn, "annual leave", as_of="2026-06-01") == ["27 days annual leave"]
+    n = conn.execute("SELECT count(*) FROM pro_reviews WHERE fact_id = %s", (fid,)).fetchone()[0]
+    assert n == 2  # both reviews preserved
+    actions = [a["action"] for a in history.audit_log(conn, 10)]
+    assert "review" in actions
+
+
+def test_hybrid_and_vector_search(conn, settings, docs, embedder, fake_llm):
+    _ingest(conn, settings, docs, embedder, fake_llm)
+    hits = search.search(conn, "annual leave", settings, embedder,
+                         as_of="2026-06-01", limit=5, mode="hybrid")
+    assert hits and hits[0].object == "27 days annual leave"
+    assert hits[0].score > 0
+
+    exact = "Staff entitled_to 27 days annual leave"
+    vhits = search.search(conn, exact, settings, embedder,
+                          as_of="2026-06-01", limit=5, mode="vector")
+    assert vhits[0].object == "27 days annual leave"
+    assert vhits[0].vector_distance == pytest.approx(0.0, abs=1e-6)
+
+    thits = search.search(conn, "annual leave", settings, embedder,
+                          as_of="2026-06-01", mode="text")
+    assert thits[0].text_rank > 0
+
+
+def test_embedding_cache_reused(conn, settings, docs, embedder, fake_llm):
+    _ingest(conn, settings, docs, embedder, fake_llm)
+    n1 = conn.execute("SELECT count(*) FROM pro_embeddings").fetchone()[0]
+    _ingest(conn, settings, docs, embedder, fake_llm, force=True)
+    n2 = conn.execute("SELECT count(*) FROM pro_embeddings").fetchone()[0]
+    assert n1 == n2  # identical claim texts embedded once ever
+
+
+def test_entity_resolution_and_merge(conn, settings, docs, embedder, fake_llm):
+    _ingest(conn, settings, docs, embedder, fake_llm)
+    canonical, eid, created = resolve.resolve_entity(conn, "STAFF")
+    assert canonical == "Staff" and not created
+    _, hr_id, _ = resolve.resolve_entity(conn, "Human Resources", "Organisation")
+    resolve.resolve_entity(conn, "HR", "Organisation")
+    resolve.merge_entities(conn, "HR", "Human Resources")
+    canonical2, eid2, _ = resolve.resolve_entity(conn, "hr")
+    assert canonical2 == "Human Resources" and eid2 == hr_id
+
+
+def test_analytics(conn, settings, docs, embedder, fake_llm):
+    _ingest(conn, settings, docs, embedder, fake_llm)
+    doc_id = conn.execute("SELECT id FROM pro_documents LIMIT 1").fetchone()[0]
+    conn.execute(
+        "INSERT INTO pro_facts (doc_id, subject, predicate, object, evidence, status) "
+        "VALUES (%s, '27 days annual leave', 'measured_in', 'Leave Year', "
+        "'Entitlement is measured per leave year.', 'candidate')",
+        (doc_id,),
+    )
+    conn.commit()
+    pr = analytics.pagerank(conn, as_of="2026-06-01")
+    assert any(d["entity"] == "Staff" for d in pr)
+    path = analytics.paths(conn, "Staff", "Leave Year", as_of="2026-06-01")
+    assert path["path"] == ["Staff", "27 days annual leave", "Leave Year"]
+    nbr = analytics.neighbors(conn, "Staff", as_of="2026-06-01")
+    assert nbr["found"] and nbr["facts"]
+    comms = analytics.communities(conn, as_of="2026-06-01")
+    assert comms and comms[0]["size"] >= 2
+
+
+def test_export_json_and_graphml(conn, settings, docs, embedder, fake_llm, tmp_path):
+    _ingest(conn, settings, docs, embedder, fake_llm)
+    j = tmp_path / "g.json"
+    g = tmp_path / "g.graphml"
+    assert analytics.export_json(conn, str(j), as_of="2026-06-01") >= 1
+    assert analytics.export_graphml(conn, str(g), as_of="2026-06-01") >= 1
+    assert j.stat().st_size > 0 and g.stat().st_size > 0
+
+
+def test_transitive_supersession_after_rejected_correction(conn, settings, docs, embedder, fake_llm):
+    _ingest(conn, settings, docs, embedder, fake_llm)
+    fid27 = conn.execute(
+        "SELECT id FROM pro_facts WHERE object = '27 days annual leave'"
+    ).fetchone()[0]
+    history.review_fact(conn, fid27, "rejected", "bad source")
+    assert _objects(conn, "annual leave", as_of="2026-06-01") == ["25 days annual leave"]
+    new = history.correct_fact(conn, fid27, object="28 days annual leave", reason="fix")
+    # accepted descendant of a rejected fact still hides the revived ancestor
+    assert _objects(conn, "annual leave", as_of="2026-06-01") == ["28 days annual leave"]
+    chain = history.fact_history(conn, new)
+    assert len(chain) == 3
+
+
+def test_migrate_dim_guard_and_reindex(conn, settings, docs, embedder, fake_llm):
+    _ingest(conn, settings, docs, embedder, fake_llm)
+    with pytest.raises(SystemExit):
+        db.migrate(conn, TEST_DIM + 1)
+    db.reindex(conn, TEST_DIM)
+    assert conn.execute("SELECT count(*) FROM pro_fact_vectors").fetchone()[0] == 0
+    # guard must detect the real table dimension even if settings are lost
+    conn.execute("DELETE FROM pro_settings WHERE key = 'vector_dim'")
+    conn.commit()
+    assert db.stored_dim(conn) == TEST_DIM
+    with pytest.raises(SystemExit):
+        db.migrate(conn, TEST_DIM + 1)
+    db.migrate(conn, TEST_DIM)
+
+
+def test_rest_api(conn, settings, docs, embedder, fake_llm, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from docgraph_pro import api
+
+    _ingest(conn, settings, docs, embedder, fake_llm)
+    monkeypatch.setattr(api, "get_embedder", lambda s: FakeEmbedder())
+    application = api.create_app(settings)
+    with TestClient(application) as client:
+        assert client.get("/health").json() == {"status": "ok"}
+        hits = client.get("/search", params={"q": "annual leave", "as_of": "2026-06-01"}).json()
+        assert hits[0]["object"] == "27 days annual leave"
+        assert client.get("/documents").json()
+        assert client.get("/entities").json()
+        assert client.get("/analytics/pagerank", params={"as_of": "2026-06-01"}).json()
+        fid = hits[0]["id"]
+        r = client.post(f"/facts/{fid}/review", json={"action": "rejected", "reason": "test"})
+        assert r.status_code == 200
+        revived = client.get("/search", params={"q": "annual leave", "as_of": "2026-06-01"}).json()
+        assert [h["object"] for h in revived] == ["25 days annual leave"]
+        r = client.post(f"/facts/{fid}/correct", json={"object": "30 days annual leave"})
+        assert r.status_code == 200 and r.json()["supersedes"] == fid
+        corrected = client.get("/search", params={"q": "annual leave", "as_of": "2026-06-01"}).json()
+        assert [h["object"] for h in corrected] == ["30 days annual leave"]
+        assert client.get("/audit").json()
+
+
+def test_mcp_server_tools(settings, monkeypatch):
+    from docgraph_pro import mcp_ext
+
+    monkeypatch.setattr(mcp_ext, "get_embedder", lambda s: FakeEmbedder())
+    server = mcp_ext.build_server(settings)
+    names = set(server._tool_manager._tools)
+    assert {
+        "search_facts", "fact_history", "term_history", "correct_fact", "review_fact",
+        "entities", "pagerank", "communities", "shortest_path", "neighborhood",
+        "documents", "audit",
+    } <= names

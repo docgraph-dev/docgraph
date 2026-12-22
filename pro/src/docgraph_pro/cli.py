@@ -1,0 +1,438 @@
+"""DocGraph Pro CLI. Also mounted as `docgraph pro` via the core plugin entry point.
+
+Heavy imports live inside commands so `docgraph --help` stays instant.
+"""
+
+import json as jsonlib
+from dataclasses import replace
+from typing import Optional
+
+import typer
+from rich import print
+from rich.console import Console
+from rich.progress import Progress
+
+from .config import Settings
+
+app = typer.Typer(
+    help="DocGraph Pro: Postgres + pgvector, hybrid search, append-only governance, analytics.",
+    no_args_is_help=True,
+)
+
+
+@app.callback()
+def main(
+    ctx: typer.Context,
+    dsn: Optional[str] = typer.Option(None, "--dsn", help="Postgres DSN (or DOCGRAPH_PRO_DSN)"),
+):
+    settings = Settings.from_env()
+    ctx.obj = replace(settings, dsn=dsn) if dsn else settings
+
+
+def _settings(ctx: typer.Context) -> Settings:
+    return ctx.obj or Settings.from_env()
+
+
+@app.command()
+def migrate(
+    ctx: typer.Context,
+    dim: Optional[int] = typer.Option(None, "--dim", help="Vector dimension; default: probe embedder"),
+):
+    """Create/upgrade the Pro schema (idempotent)."""
+    from . import db
+    from .embeddings import probe_dim
+
+    settings = _settings(ctx)
+    with db.connection(settings) as conn:
+        chosen = dim or db.stored_dim(conn) or probe_dim(settings)
+        db.migrate(conn, chosen)
+    print(f"[green]Pro store ready[/] (vector dim {chosen}) at {settings.dsn}")
+
+
+@app.command()
+def ingest(
+    ctx: typer.Context,
+    paths: list[str] = typer.Argument(..., help="Files or directories"),
+    recursive: bool = typer.Option(False, "--recursive", "-r"),
+    force: bool = typer.Option(False, "--force", help="Re-ingest even if sha256 unchanged"),
+    concurrency: Optional[int] = typer.Option(None, "--concurrency", "-c"),
+    as_json: bool = typer.Option(False, "--json"),
+):
+    """Parallel, incremental ingestion with cached embeddings."""
+    from .pipeline import ingest_paths
+
+    settings = _settings(ctx)
+    if concurrency:
+        settings = replace(settings, concurrency=concurrency)
+    console = Console()
+    with Progress(console=console, disable=as_json) as prog:
+        task = prog.add_task("ingest", total=None)
+
+        def cb(stage, done, total):
+            prog.update(task, description=stage, completed=done, total=total or None)
+
+        reports = ingest_paths(paths, settings, force=force, recursive=recursive, progress=cb)
+    if as_json:
+        print(jsonlib.dumps([vars(r) for r in reports], indent=2, default=str))
+        return
+    for r in reports:
+        if r.status == "ingested":
+            print(f"[bold]{r.doc_id}[/] {r.path}: {r.facts} facts ({r.seconds}s)")
+        elif r.status == "skipped":
+            print(f"[dim]{r.path}: skipped — {r.reason}[/]")
+        else:
+            print(f"[red]{r.path}: failed — {r.reason}[/]")
+        for e in r.errors:
+            print(f"[yellow]  chunk error: {e}[/]")
+    total = sum(r.facts for r in reports)
+    print(f"{len(reports)} file(s), {total} fact(s)")
+
+
+@app.command()
+def search(
+    ctx: typer.Context,
+    query: str,
+    as_of: Optional[str] = typer.Option(None, "--as-of"),
+    known_at: Optional[str] = typer.Option(None, "--known-at"),
+    limit: int = typer.Option(10, "--limit", "-n"),
+    mode: str = typer.Option("hybrid", "--mode", help="hybrid | text | vector"),
+    min_confidence: float = typer.Option(0.0, "--min-confidence"),
+    as_json: bool = typer.Option(False, "--json"),
+):
+    """Hybrid BM25 + vector search with temporal filters."""
+    from . import db, search as s
+    from .embeddings import get_embedder
+
+    settings = _settings(ctx)
+    with db.connection(settings) as conn:
+        hits = s.search(conn, query, settings, get_embedder(settings),
+                        as_of=as_of, known_at=known_at, limit=limit, mode=mode)
+    hits = [h for h in hits if h.confidence >= min_confidence]
+    if as_json:
+        print(jsonlib.dumps([h.as_dict() for h in hits], indent=2))
+        return
+    for h in hits:
+        print(f"[bold]{h.subject}[/] —{h.predicate}→ {h.object}  "
+              f"[dim](score {h.score:.4f}, conf {h.confidence:.2f}, {h.doc_id}, "
+              f"valid {h.valid_from or '…'}→{h.valid_to or '…'})[/]")
+        print(f"    evidence: {h.evidence[:120]}")
+    print(f"{len(hits)} hit(s)")
+
+
+@app.command()
+def correct(
+    ctx: typer.Context,
+    fact_id: int,
+    subject: Optional[str] = typer.Option(None, "--subject"),
+    predicate: Optional[str] = typer.Option(None, "--predicate"),
+    object: Optional[str] = typer.Option(None, "--object"),
+    valid_from: Optional[str] = typer.Option(None, "--valid-from"),
+    valid_to: Optional[str] = typer.Option(None, "--valid-to"),
+    reason: str = typer.Option("", "--reason"),
+):
+    """Append a corrected fact version; history is never mutated."""
+    from . import db, history
+
+    with db.connection(_settings(ctx)) as conn:
+        new = history.correct_fact(
+            conn, fact_id, subject=subject, predicate=predicate, object=object,
+            valid_from=valid_from, valid_to=valid_to, reason=reason,
+        )
+    print(f"Fact {fact_id} superseded by [bold]{new}[/] (append-only)")
+
+
+@app.command()
+def review(
+    ctx: typer.Context,
+    fact_id: int,
+    accept: bool = typer.Option(False, "--accept"),
+    reject: bool = typer.Option(False, "--reject"),
+    reason: str = typer.Option("", "--reason"),
+):
+    """Accept or reject a fact (append-only review)."""
+    from . import db, history
+
+    if accept == reject:
+        raise SystemExit("Choose exactly one of --accept / --reject")
+    action = "accepted" if accept else "rejected"
+    with db.connection(_settings(ctx)) as conn:
+        history.review_fact(conn, fact_id, action, reason)
+    print(f"Fact {fact_id}: {action} recorded")
+
+
+@app.command()
+def history(
+    ctx: typer.Context,
+    term: Optional[str] = typer.Argument(None),
+    fact_id: Optional[int] = typer.Option(None, "--fact-id"),
+    known_at: Optional[str] = typer.Option(None, "--known-at"),
+    as_json: bool = typer.Option(False, "--json"),
+):
+    """Full version history by term or fact id, including superseded rows."""
+    from . import db, history as h
+
+    if fact_id is None and not term:
+        raise SystemExit("Provide a term or --fact-id")
+    with db.connection(_settings(ctx)) as conn:
+        rows = h.fact_history(conn, fact_id) if fact_id is not None else h.term_history(conn, term, known_at)
+    if as_json:
+        print(jsonlib.dumps(rows, indent=2))
+        return
+    for r in rows:
+        print(f"[bold]#{r['id']}[/] {r['subject']} —{r['predicate']}→ {r['object']}  "
+              f"[dim]({r['status']}, recorded {r['recorded_at']}, "
+              f"valid {r['valid_from'] or '…'}→{r['valid_to'] or '…'})[/]")
+        if r.get("supersedes"):
+            print(f"    supersedes #{r['supersedes']}")
+        for rv in r.get("reviews", []):
+            print(f"    review: {rv['action']} by {rv['reviewer']} at {rv['at']}")
+    print(f"{len(rows)} version(s)")
+
+
+@app.command()
+def entities(ctx: typer.Context, as_json: bool = typer.Option(False, "--json")):
+    """List resolved entities and aliases."""
+    from . import db
+
+    with db.connection(_settings(ctx)) as conn:
+        rows = conn.execute(
+            "SELECT e.id, e.canonical, e.type, array_agg(a.alias ORDER BY a.alias) "
+            "FROM pro_entities e LEFT JOIN pro_aliases a ON a.entity_id = e.id "
+            "GROUP BY e.id ORDER BY e.canonical"
+        ).fetchall()
+    data = [{"id": i, "canonical": n, "type": t, "aliases": al or []} for i, n, t, al in rows]
+    if as_json:
+        print(jsonlib.dumps(data, indent=2))
+        return
+    for d in data:
+        print(f"[bold]{d['canonical']}[/] ({d['type']}) aliases: {', '.join(d['aliases'])}")
+    print(f"{len(data)} entity(s)")
+
+
+@app.command()
+def merge(ctx: typer.Context, src: str, dst: str):
+    """Merge entity src into dst (aliases re-pointed; facts untouched)."""
+    from . import db, resolve
+
+    with db.connection(_settings(ctx)) as conn:
+        resolve.merge_entities(conn, src, dst)
+        conn.commit()
+    print(f"Merged '{src}' into '{dst}'")
+
+
+@app.command()
+def analytics(
+    ctx: typer.Context,
+    algo: str = typer.Argument(..., help="pagerank | communities | paths | neighbors"),
+    source: Optional[str] = typer.Option(None, "--source"),
+    target: Optional[str] = typer.Option(None, "--target"),
+    entity: Optional[str] = typer.Option(None, "--entity"),
+    depth: int = typer.Option(1, "--depth"),
+    top: int = typer.Option(20, "--top"),
+    as_of: Optional[str] = typer.Option(None, "--as-of"),
+    known_at: Optional[str] = typer.Option(None, "--known-at"),
+    as_json: bool = typer.Option(False, "--json"),
+):
+    """Graph analytics over the temporally-visible graph."""
+    from . import analytics as a, db
+
+    with db.connection(_settings(ctx)) as conn:
+        if algo == "pagerank":
+            data = a.pagerank(conn, as_of, known_at, top)
+        elif algo == "communities":
+            data = a.communities(conn, as_of, known_at)
+        elif algo == "paths":
+            if not source or not target:
+                raise SystemExit("paths needs --source and --target")
+            data = a.paths(conn, source, target, as_of, known_at)
+        elif algo == "neighbors":
+            if not entity:
+                raise SystemExit("neighbors needs --entity")
+            data = a.neighbors(conn, entity, depth, as_of, known_at)
+        else:
+            raise SystemExit(f"Unknown algo: {algo}")
+    if as_json:
+        print(jsonlib.dumps(data, indent=2))
+        return
+    if algo == "pagerank":
+        for d in data:
+            print(f"{d['pagerank']:.6f}  {d['entity']} (degree {d['degree']})")
+    elif algo == "communities":
+        for d in data:
+            print(f"community {d['community']} ({d['size']}): {', '.join(d['members'][:12])}")
+    else:
+        print(jsonlib.dumps(data, indent=2))
+
+
+@app.command()
+def export(
+    ctx: typer.Context,
+    out: str = typer.Argument("graph.json"),
+    fmt: str = typer.Option("json", "--format", help="json | graphml"),
+    as_of: Optional[str] = typer.Option(None, "--as-of"),
+    known_at: Optional[str] = typer.Option(None, "--known-at"),
+):
+    """Export the visible graph to JSON or GraphML."""
+    from . import analytics as a, db
+
+    with db.connection(_settings(ctx)) as conn:
+        n = (a.export_json if fmt == "json" else a.export_graphml)(conn, out, as_of, known_at)
+    print(f"Wrote {out} ({n} edges)")
+
+
+@app.command(name="serve-api")
+def serve_api(
+    ctx: typer.Context,
+    host: str = typer.Option("127.0.0.1", "--host"),
+    port: int = typer.Option(8000, "--port"),
+):
+    """Serve the REST API (FastAPI/uvicorn)."""
+    import uvicorn
+
+    from .api import create_app
+
+    uvicorn.run(create_app(_settings(ctx)), host=host, port=port)
+
+
+@app.command(name="serve-mcp")
+def serve_mcp(ctx: typer.Context):
+    """Serve extended Pro tools to AI agents over MCP (stdio)."""
+    from .mcp_ext import build_server
+
+    build_server(_settings(ctx)).run()
+
+
+@app.command()
+def audit(ctx: typer.Context, limit: int = typer.Option(50, "--limit"),
+          as_json: bool = typer.Option(False, "--json")):
+    """Recent governance actions."""
+    from . import db, history
+
+    with db.connection(_settings(ctx)) as conn:
+        rows = history.audit_log(conn, limit)
+    if as_json:
+        print(jsonlib.dumps(rows, indent=2))
+        return
+    for r in rows:
+        print(f"{r['at']}  {r['actor']}  {r['action']}  {jsonlib.dumps(r['detail'])}")
+
+
+@app.command()
+def reindex(
+    ctx: typer.Context,
+    dim: Optional[int] = typer.Option(None, "--dim", help="New vector dimension; default: probe embedder"),
+):
+    """Rebuild the ANN vector index with the active embedder (e.g. after a model switch)."""
+    from . import db
+    from .embeddings import embed_cached, get_embedder, probe_dim, text_sha
+
+    settings = _settings(ctx)
+    emb = get_embedder(settings)
+    with db.connection(settings) as conn:
+        chosen = dim or probe_dim(settings, emb)
+        db.reindex(conn, chosen)
+        rows = conn.execute(
+            "SELECT id, subject, predicate, object FROM pro_facts WHERE status <> 'rejected'"
+        ).fetchall()
+        texts = [f"{s} {p} {o}" for _, s, p, o in rows]
+        vecs = embed_cached(conn, emb, texts, settings.embed_batch)
+        conn.executemany(
+            "INSERT INTO pro_fact_vectors(fact_id, vec) VALUES (%s,%s)",
+            [(fid, db.vec_literal(vecs[text_sha(t)])) for (fid, _, _, _), t in zip(rows, texts)],
+        )
+        conn.commit()
+    print(f"Reindexed {len(rows)} fact(s) at dim {chosen}")
+
+
+@app.command()
+def bench(
+    ctx: typer.Context,
+    facts: int = typer.Option(2000, "--facts"),
+    queries: int = typer.Option(50, "--queries"),
+):
+    """Synthetic speed benchmark: write throughput + hybrid search latency (no LLM)."""
+    import hashlib
+    import random
+    import statistics
+    import time
+
+    from . import db, search as s
+
+    settings = _settings(ctx)
+    rng = random.Random(42)
+    words = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel"]
+    preds = ["requires", "applies_to", "issued_by", "references", "entitled_to"]
+
+    with db.connection(settings) as conn:
+        dim = db.stored_dim(conn)
+        if dim is None:
+            raise SystemExit("Run 'docgraph pro migrate' first")
+
+        class HashEmbedder:
+            model = "bench-hash"
+
+            def __init__(self, dim):
+                self.dim = dim
+
+            def embed(self, texts):
+                out = []
+                for t in texts:
+                    vals: list[float] = []
+                    block = hashlib.sha256(t.encode()).digest()
+                    while len(vals) < self.dim:
+                        vals.extend(b / 255.0 for b in block)
+                        block = hashlib.sha256(block).digest()
+                    out.append(vals[: self.dim])
+                return out
+
+        emb = HashEmbedder(dim)
+        doc_id = f"doc:bench-{int(time.time())}"
+        conn.execute(
+            "INSERT INTO pro_documents(id, sha256, path, title, doc_type) "
+            "VALUES (%s,%s,'bench','synthetic benchmark','bench')",
+            (doc_id, hashlib.sha256(doc_id.encode()).hexdigest()),
+        )
+        rows = []
+        for i in range(facts):
+            subj = f"{rng.choice(words)} {rng.choice(words)} {i % 97}"
+            obj = f"{rng.choice(words)} {rng.randint(0, 999)}"
+            rows.append((subj, rng.choice(preds), obj, f"Benchmark evidence line {i}."))
+        t0 = time.perf_counter()
+        ids = [r[0] for r in conn.execute(
+            "INSERT INTO pro_facts (doc_id, subject, predicate, object, evidence, status) "
+            "SELECT %s, s, p, o, e, 'candidate' "
+            "FROM unnest(%s::text[], %s::text[], %s::text[], %s::text[]) AS t(s,p,o,e) "
+            "RETURNING id",
+            (doc_id, [r[0] for r in rows], [r[1] for r in rows],
+             [r[2] for r in rows], [r[3] for r in rows]),
+        ).fetchall()]
+        texts = [f"{s} {p} {o}" for s, p, o, _ in rows]
+        vecs = s.embed_cached(conn, emb, texts, settings.embed_batch)
+        conn.executemany(
+            "INSERT INTO pro_fact_vectors(fact_id, vec) VALUES (%s,%s)",
+            [(fid, db.vec_literal(vecs[s.text_sha(t)])) for fid, t in zip(ids, texts)],
+        )
+        conn.execute("ANALYZE pro_facts, pro_fact_vectors")
+        conn.commit()
+        write_s = time.perf_counter() - t0
+
+        lat = []
+        for _ in range(queries):
+            q = f"{rng.choice(words)} {rng.choice(words)}"
+            t0 = time.perf_counter()
+            s.search(conn, q, settings, emb, limit=10)
+            lat.append((time.perf_counter() - t0) * 1000)
+
+        conn.executemany(
+            "INSERT INTO pro_reviews(fact_id, action, reason, reviewer) "
+            "VALUES (%s,'rejected','bench cleanup','bench')",
+            [(fid,) for fid in ids],
+        )
+        conn.commit()
+
+    lat.sort()
+    p50 = statistics.median(lat)
+    p95 = lat[min(int(len(lat) * 0.95), len(lat) - 1)]
+    print(f"write: {facts} facts + vectors in {write_s:.2f}s ({facts / write_s:.0f} facts/s)")
+    print(f"hybrid search: p50 {p50:.1f} ms, p95 {p95:.1f} ms over {queries} queries")
+    print("[dim]bench facts rejected (append-only cleanup); synthetic vectors, latency only[/]")

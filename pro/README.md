@@ -1,0 +1,119 @@
+# DocGraph Pro
+
+The governed, fast edition of [DocGraph](../README.md). Same promise — any document in,
+evidence-backed bitemporal knowledge graph out — on **Postgres + pgvector**, with hybrid
+retrieval, entity resolution, append-only governance, graph analytics, a REST API and
+extended MCP tools.
+
+Pro is a **plugin package**: it mounts itself onto the core CLI as `docgraph pro` through
+the `docgraph.plugins` entry point. Core is never modified and never hard-imports Pro.
+
+## Install
+
+    # 1. Start Postgres + pgvector (any instance works; this is the quick way)
+    docker compose -f pro/docker-compose.yml up -d
+
+    # 2. Install Pro (from this repo)
+    uv pip install -e ./pro
+    # or, once published:
+    uv tool install "docgraph-pro[pdf]"
+
+    # 3. Create the schema (probes your embedder for the vector dimension)
+    docgraph pro migrate
+
+## Quickstart
+
+    docgraph pro ingest examples/policies/annual-leave-2025.md examples/policies/annual-leave-2026.md
+    docgraph pro search "annual leave" --as-of 2026-03-03   # 25 days, evidenced
+    docgraph pro search "annual leave" --as-of 2026-06-01   # 27 days, evidenced
+    docgraph pro history "annual leave"                     # every version, incl. superseded
+    docgraph pro analytics pagerank --as-of 2026-06-01
+    docgraph pro serve-api --port 8000                      # REST
+    docgraph pro serve-mcp                                  # MCP (stdio)
+
+Standalone entry point: `docgraph-pro <command>` is identical to `docgraph pro <command>`.
+
+## What Pro adds over core
+
+| Area | Core (v0.x) | Pro |
+|---|---|---|
+| Retrieval | `LIKE %term%` substring | Hybrid BM25 (`tsvector` GIN) + pgvector ANN (HNSW), RRF fusion |
+| Supersession | heuristic, **mutates** `valid_to` | append-only fact chains; transitive, review-aware visibility |
+| Corrections | — | `pro correct` inserts a new version; history is immutable |
+| Review | status column | append-only reviews; reject revives the predecessor, accept re-hides it |
+| Entities | raw strings | canonical names + alias table + trigram fuzzy resolution + manual merge |
+| Confidence | — | transparent heuristic score per fact (evidence coverage, ontology, dates) |
+| Analytics | GraphML export | PageRank, Louvain communities, shortest paths, neighborhoods, JSON/GraphML |
+| Interfaces | CLI + MCP (3 tools) | CLI + REST API + MCP (12 tools) |
+| Speed | sequential LLM calls, no cache | global thread pool, sha256 incremental skip, batched writes, embedding cache |
+
+## Bitemporal model (append-only)
+
+`pro_facts` rows are **never updated or deleted**. A correction or a superseding document
+inserts a new row linked by `supersedes`. Reviews are append-only rows too. One predicate
+answers every temporal query:
+
+> visible(at `as_of`, known at `known_at`) = not rejected · valid interval covers `as_of` ·
+> recorded by `known_at` · no non-rejected **descendant** recorded by `known_at` has taken
+> effect by `as_of`.
+
+Consequences you can rely on:
+
+- Rejecting a successor **revives** its predecessor (the bad claim never took effect).
+- Correcting a rejected fact hides the revived predecessor again (transitive chains).
+- `--known-at` reconstructs exactly what the system knew at any past instant.
+
+## Speed design
+
+- **One global thread pool** (`--concurrency`, default 8) caps LLM calls across all chunks
+  of all documents; metadata and chunk extraction run in parallel.
+- **Incremental ingest**: files whose sha256 is already stored are skipped with zero LLM calls.
+- **Embedding cache** keyed by `sha256(text) + model`: identical claims are embedded once ever.
+- **Batched writes**: facts insert in a single `unnest` round-trip; embeddings in batches;
+  pooled connections, GIN/HNSW/trgm indexes; auto-`ANALYZE` after bulk writes so query
+  plans are right immediately (measured: 5000 facts at ~1000 facts/s, hybrid search
+  p50 ~10 ms / p95 ~13 ms on a laptop Docker pgvector via `pro bench`).
+- **Pure-Python driver** (`pg8000`): no native libpq to load, so Pro runs under strict
+  endpoint Application Control policies and on any platform Postgres reaches.
+- **Lazy imports**: `docgraph --help` stays instant even with Pro installed.
+
+Measure it on your store (synthetic, no LLM):
+
+    docgraph pro bench --facts 5000 --queries 100
+
+## Embeddings
+
+`DOCGRAPH_PRO_EMBED_PROVIDER=auto` (default) uses the OpenAI-compatible endpoint already
+configured for core (`DOCGRAPH_BASE_URL` / `DOCGRAPH_API_KEY`, model
+`DOCGRAPH_PRO_EMBED_MODEL`, default `nomic-embed-text`) and **falls back to local ONNX**
+(`fastembed`, `BAAI/bge-small-en-v1.5`) when the endpoint is unreachable. Force either with
+`endpoint` or `local`. Switching to a model with a different dimension: `docgraph pro reindex`.
+
+## Configuration
+
+| Env | Default | Meaning |
+|---|---|---|
+| `DOCGRAPH_PRO_DSN` | `postgresql://docgraph:docgraph@localhost:55432/docgraph` | Postgres DSN |
+| `DOCGRAPH_PRO_EMBED_PROVIDER` | `auto` | `auto` / `endpoint` / `local` |
+| `DOCGRAPH_PRO_EMBED_MODEL` | `nomic-embed-text` | endpoint embedding model |
+| `DOCGRAPH_PRO_LOCAL_MODEL` | `BAAI/bge-small-en-v1.5` | fastembed model |
+| `DOCGRAPH_PRO_CONCURRENCY` | `8` | global LLM thread cap |
+| `DOCGRAPH_PRO_EMBED_BATCH` | `64` | embedding batch size |
+| `DOCGRAPH_PRO_RESOLVE_THRESHOLD` | `0.85` | trigram auto-merge threshold |
+| `DOCGRAPH_PRO_POOL_MAX` | `16` | connection pool ceiling |
+
+## REST API
+
+`GET /health` · `GET /search?q=&as_of=&known_at=&limit=&mode=` · `GET /history?term=` ·
+`GET /facts/{id}/history` · `GET /documents` · `GET /entities` ·
+`GET /analytics/{pagerank,communities,paths,neighbors}` · `POST /facts/{id}/correct` ·
+`POST /facts/{id}/review` · `POST /ingest` · `GET /audit`
+
+## Development
+
+    docker compose -f pro/docker-compose.yml up -d
+    uv pip install -e ./pro httpx
+    uv run pytest pro/tests -q          # integration tests skip without Postgres
+    uv run ruff check pro
+
+Apache-2.0 · https://docgraph.co.uk

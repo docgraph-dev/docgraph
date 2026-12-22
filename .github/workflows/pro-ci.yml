@@ -1,0 +1,32 @@
+name: pro-ci
+on:
+  push:
+    branches: [main]
+    paths: ["pro/**", ".github/workflows/pro-ci.yml"]
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: docgraph
+          POSTGRES_PASSWORD: docgraph
+          POSTGRES_DB: docgraph
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U docgraph"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync
+      - run: uv pip install -e ./pro httpx
+      - run: uv run ruff check pro
+      - run: uv run pytest pro/tests -q
+        env:
+          DOCGRAPH_PRO_TEST_DSN: postgresql://docgraph:docgraph@localhost:55432/docgraph

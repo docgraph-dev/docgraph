@@ -1,0 +1,19 @@
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: docgraph
+      POSTGRES_PASSWORD: docgraph
+      POSTGRES_DB: docgraph
+    ports:
+      - "55432:5432"
+    volumes:
+      - docgraph_pro_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U docgraph"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+volumes:
+  docgraph_pro_pg:

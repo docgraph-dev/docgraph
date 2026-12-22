@@ -1,0 +1,27 @@
+# Changelog — DocGraph Pro
+
+## 0.1.0
+
+- Plugin package: mounts as `docgraph pro` via the core `docgraph.plugins` entry point;
+  standalone `docgraph-pro` script; core untouched.
+- Postgres + pgvector store on pg8000 (pure Python — no native libpq; runs under
+  strict Application Control policies). Thread-safe connection pool.
+- Append-only bitemporal governance: corrections and supersession insert new fact
+  rows (`supersedes` chains, transitive closure); reviews are append-only;
+  reject revives the predecessor, accept re-hides it; full audit trail.
+- Hybrid retrieval: tsvector GIN (BM25-style) + pgvector HNSW ANN, RRF fusion;
+  temporal filters on both legs; modes hybrid/text/vector.
+- Entity resolution: canonical names, alias table, pg_trgm fuzzy auto-merge,
+  manual `merge` command.
+- Confidence scoring: transparent heuristics (evidence coverage, ontology, dates).
+- Speed: global LLM thread pool across all chunks/docs, sha256 incremental skip,
+  content-hash embedding cache, batched unnest inserts, lazy CLI imports,
+  auto-ANALYZE after bulk writes (hybrid search p50 ~10 ms at 5k facts).
+- Embeddings: OpenAI-compatible endpoint first, local fastembed (ONNX) fallback;
+  `reindex` for model/dimension switches; migrate guards real table dimension.
+- Graph analytics: PageRank, Louvain communities, shortest paths, neighborhoods;
+  JSON + GraphML export of the temporally-visible graph.
+- Interfaces: REST API (FastAPI), extended MCP server (12 tools), rich CLI.
+- `bench`: synthetic write-throughput + hybrid-search latency benchmark.
+- Tests: 9 pure unit + 14 Postgres integration (auto-skip without a reachable store);
+  CI workflow with pgvector service container.
