@@ -469,6 +469,73 @@ def corpus(
 
 
 @app.command()
+def evaluate(
+    ctx: typer.Context,
+    live: bool = typer.Option(False, "--live", help="Real LLM extraction (uses DOCGRAPH_* config)"),
+    formats: str = typer.Option("md,docx,pptx,xlsx,pdf", "--formats"),
+    as_json: bool = typer.Option(False, "--json"),
+    out: Optional[str] = typer.Option(None, "--out", help="Write JSON report to file"),
+):
+    """Accuracy metrics (precision/recall/F1) against the annotated gold corpus.
+
+    Default: deterministic gate evaluation (no LLM). --live: end-to-end extraction
+    with the configured model, measuring the whole pipeline's accuracy.
+    """
+    import tempfile
+    from pathlib import Path
+
+    from . import chunking, goldcorpus, metrics
+    from .ontology import Ontology
+    from .pipeline import _extract_chunk, _make_llm, pro_parse
+
+    ont = Ontology.load()
+    fmts = [f.strip() for f in formats.split(",") if f.strip()]
+    llm = _make_llm(_settings(ctx)) if live else None
+    per_format: dict[str, metrics.AccuracyReport] = {}
+    with tempfile.TemporaryDirectory() as td:
+        files = goldcorpus.build(Path(td))
+        for fmt in fmts:
+            if fmt not in files:
+                raise SystemExit(f"Unknown format: {fmt}")
+            md, _ = pro_parse(str(files[fmt]))
+            if live:
+                rels = []
+                for ch in chunking.chunks(md):
+                    rels.extend(_extract_chunk(llm, ch, "policy", ont).relations)
+            else:
+                rels = goldcorpus.gate_filter(goldcorpus.noisy_proposals(), md, ont)
+            per_format[fmt] = metrics.evaluate(rels, goldcorpus.GOLD, ont)
+    overall = metrics.combine(list(per_format.values()))
+    payload = {
+        "mode": "live" if live else "gate",
+        "per_format": {f: r.as_dict() for f, r in per_format.items()},
+        "overall": overall.as_dict(),
+    }
+    if out:
+        Path(out).write_text(jsonlib.dumps(payload, indent=2), encoding="utf-8")
+    if as_json:
+        print(jsonlib.dumps(payload, indent=2))
+        return
+    print(f"accuracy evaluation ({payload['mode']} mode) — strict | relaxed (wording-tolerant)")
+    print(f"{'format':8s} {'P':>6s} {'R':>6s} {'F1':>6s} | {'rP':>6s} {'rR':>6s} {'rF1':>6s}   TP/FP/FN")
+    for f, r in per_format.items():
+        print(f"{f:8s} {r.precision:6.3f} {r.recall:6.3f} {r.f1:6.3f} | "
+              f"{r.relaxed_precision:6.3f} {r.relaxed_recall:6.3f} {r.relaxed_f1:6.3f}"
+              f"   {r.tp}/{r.fp}/{r.fn}")
+    print(f"{'overall':8s} {overall.precision:6.3f} {overall.recall:6.3f} {overall.f1:6.3f} | "
+          f"{overall.relaxed_precision:6.3f} {overall.relaxed_recall:6.3f} {overall.relaxed_f1:6.3f}"
+          f"   {overall.tp}/{overall.fp}/{overall.fn}")
+    if overall.missed:
+        print("[yellow]missed gold:[/]")
+        for m in overall.missed[:10]:
+            print(f"  {m}")
+    if overall.false_positives:
+        print("[red]false positives:[/]")
+        for m in overall.false_positives[:10]:
+            print(f"  {m}")
+
+
+@app.command()
 def bench(
     ctx: typer.Context,
     facts: int = typer.Option(2000, "--facts"),

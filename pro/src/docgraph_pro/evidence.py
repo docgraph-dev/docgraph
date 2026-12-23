@@ -17,7 +17,9 @@ _TOKEN = re.compile(r"[a-z0-9]+")
 
 
 def norm(text: str) -> str:
-    """Whitespace/case normalization plus PDF line-break dehyphenation."""
+    """Whitespace/case normalization, PDF line-break dehyphenation, and
+    typographic-apostrophe folding (docling/PDF exports vary)."""
+    text = text.replace("\u2019", "'").replace("\u2018", "'")
     text = _HYPHEN_BREAK.sub(r"\1\2", text)
     return _WS.sub(" ", text).strip().lower()
 

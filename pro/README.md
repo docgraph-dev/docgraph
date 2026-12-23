@@ -124,9 +124,19 @@ Legacy binary formats (`.doc`, `.ppt`, `.xls`) are not supported — save as OOX
 - **Safe entity resolution**: names with different version/year digits never
   auto-merge; borderline trigram matches (0.70–0.85) become review aliases —
   `pro aliases`, `pro alias-approve`, `pro alias-reject`.
-- **Measurable**: `tests/test_office_formats.py` includes a gold/noise harness —
-  a noisy extractor proposes 4 relations per format and the gate must keep exactly
-  the gold one.
+- **Measurable**: `pro evaluate` reports **precision / recall / F1** against an
+  annotated gold corpus rendered into every format (md/docx/pptx/xlsx/pdf):
+
+      docgraph pro evaluate                 # deterministic gate evaluation (no LLM)
+      docgraph pro evaluate --live          # end-to-end with the configured model
+      docgraph pro evaluate --live --json --out report.json
+
+  Two tiers: **strict** (normalized-triple exact match, multiset semantics) and
+  **relaxed** (same predicate + token-containment ≥ 0.6 on subject and object —
+  tolerates wording elaboration like "25 days annual leave" vs "25 days of annual
+  leave per leave year"). Reports give per-format and micro-averaged scores for
+  both tiers plus the exact missed/false-positive triples. The test suite asserts
+  P=R=F1=1.0 for the gate on the gold corpus (`tests/test_office_formats.py`).
 
 ## What Pro adds over core
 

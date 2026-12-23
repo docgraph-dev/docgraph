@@ -196,3 +196,62 @@ def test_mergeable_version_digits():
     assert mergeable("human resources", "human resourses")
     assert mergeable("policy v2", "policy v2")
     assert mergeable("staff", "staff members")
+
+
+def test_metrics_precision_recall_f1():
+    from types import SimpleNamespace
+
+    from docgraph_pro.metrics import evaluate
+
+    gold = [
+        {"subject": "Staff", "predicate": "entitled_to", "object": "25 days annual leave"},
+        {"subject": "Annual leave", "predicate": "approved_by", "object": "line manager"},
+    ]
+    extracted = [
+        SimpleNamespace(subject="Staff", predicate="entitled to", object="25 days annual leave"),
+        SimpleNamespace(subject="Staff", predicate="entitled_to", object="99 weeks sabbatical"),
+    ]
+    rep = evaluate(extracted, gold)
+    assert (rep.tp, rep.fp, rep.fn) == (1, 1, 1)
+    assert rep.precision == 0.5 and rep.recall == 0.5 and rep.f1 == 0.5
+    assert rep.missed and rep.false_positives
+
+
+def test_metrics_relaxed_tier():
+    from types import SimpleNamespace
+
+    from docgraph_pro.metrics import evaluate
+
+    gold = [{"subject": "Staff", "predicate": "entitled_to", "object": "25 days annual leave"}]
+    extracted = [
+        # same claim, longer surface form -> strict miss, relaxed hit
+        SimpleNamespace(subject="Staff", predicate="entitled_to",
+                        object="25 days of annual leave per leave year"),
+    ]
+    rep = evaluate(extracted, gold)
+    assert (rep.tp, rep.fp, rep.fn) == (0, 1, 1)
+    assert rep.relaxed_tp == 1 and rep.relaxed_fp == 0 and rep.relaxed_fn == 0
+    assert rep.relaxed_f1 == 1.0
+    # different predicate never matches even relaxed
+    other = [SimpleNamespace(subject="Staff", predicate="requires", object="25 days annual leave")]
+    rep2 = evaluate(other, gold)
+    assert rep2.relaxed_tp == 0
+
+
+def test_metrics_multiset_and_combine():
+    from types import SimpleNamespace
+
+    from docgraph_pro.metrics import combine, evaluate
+
+    gold = [{"subject": "A", "predicate": "references", "object": "B"}]
+    extracted = [
+        SimpleNamespace(subject="A", predicate="references", object="B"),
+        SimpleNamespace(subject="A", predicate="references", object="B"),
+    ]
+    rep = evaluate(extracted, gold)
+    assert (rep.tp, rep.fp, rep.fn) == (1, 1, 0)  # duplicate beyond gold = FP
+    empty = evaluate([], [])
+    assert empty.precision == 0.0 and empty.f1 == 0.0
+    total = combine([rep, rep])
+    assert (total.tp, total.fp) == (2, 2)
+    assert total.precision == 0.5

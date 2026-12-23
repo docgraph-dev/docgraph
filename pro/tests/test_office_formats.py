@@ -121,3 +121,23 @@ def test_office_gold_vs_noise(conn, settings, office_files, fmt):
         "SELECT subject, object FROM pro_facts WHERE doc_id = %s", (r.doc_id,)
     ).fetchone()
     assert row == ("Staff", "25 days annual leave")
+
+
+@pytest.mark.parametrize("fmt", ["md", "docx", "pptx", "xlsx", "pdf"])
+def test_gold_corpus_accuracy_metrics(fmt, tmp_path):
+    """Deterministic accuracy evaluation: noisy proposals through the production
+    gate must yield precision = recall = F1 = 1.0 against the annotated gold."""
+    from docgraph_pro import goldcorpus, metrics
+    from docgraph_pro.ontology import Ontology
+    from docgraph_pro.pipeline import pro_parse
+
+    files = goldcorpus.build(tmp_path)
+    md, _ = pro_parse(str(files[fmt]))
+    ont = Ontology.load()
+    kept = goldcorpus.gate_filter(goldcorpus.noisy_proposals(), md, ont)
+    rep = metrics.evaluate(kept, goldcorpus.GOLD, ont)
+    assert (rep.tp, rep.fp, rep.fn) == (3, 0, 0), (
+        f"{fmt}: P={rep.precision} R={rep.recall} "
+        f"fp={rep.false_positives} missed={rep.missed}"
+    )
+    assert rep.precision == rep.recall == rep.f1 == 1.0

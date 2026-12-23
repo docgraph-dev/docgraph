@@ -54,5 +54,11 @@
   alias-reject`); docling ACCURATE table mode + OCR pinned.
 - Gold-standard accuracy harness: per-format fixtures with gold + noise relations
   assert the gate keeps exactly the gold set (precision/recall 1.0 on fixtures).
+- Accuracy metrics: `pro evaluate` reports precision/recall/F1 per format and
+  overall against an annotated gold corpus, in two tiers — strict (normalized-
+  triple multiset match) and relaxed (predicate + token-containment, tolerates
+  wording elaboration); `--live` measures end-to-end extraction with the
+  configured model; JSON reports via `--json/--out`; `metrics.py` +
+  `goldcorpus.py` modules.
 - Tests: 9 pure unit + 14 Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.
