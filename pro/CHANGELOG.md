@@ -39,5 +39,10 @@
   (`DOCGRAPH_PRO_LLM_TIMEOUT`) surfaces hung generations as failed documents.
 - `pro corpus`: reproducible benchmark corpus of real open-access medical research
   papers (Europe PMC + NCBI efetch fallback, JATS → markdown).
+- Multi-format ingestion: PDF / DOCX / PPTX / XLSX / HTML / email via docling
+  (`[pdf]` extra, layout-aware + OCR); container images ship CPU torch + docling;
+  per-format end-to-end tests with generated office fixtures.
+- Worker embedder-dimension guard (fail fast on store/provider mismatch) and
+  in-batch heartbeats so long batches stay visible on the fleet panel.
 - Tests: 9 pure unit + 14 Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.

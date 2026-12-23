@@ -10,14 +10,16 @@ Speed design:
   replace; old rows are never mutated
 """
 
+import hashlib
 import json
 import os
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from docgraph import extract, parse
+from docgraph import extract
 from docgraph.models import ChunkExtraction, DocMeta
 
 from . import confidence, db, resolve
@@ -52,6 +54,31 @@ def collect_paths(paths: list[str], recursive: bool) -> list[Path]:
         else:
             raise SystemExit(f"Unsupported file type: {p}")
     return out
+
+
+_converter = None
+_converter_lock = threading.Lock()
+
+
+def pro_parse(path: str) -> tuple[str, str]:
+    """Like core parse, but the docling converter (and its ML models) is cached
+    per process and conversions are serialized — core rebuilds the converter
+    per file, which reloads layout models on every document."""
+    p = Path(path)
+    sha = hashlib.sha256(p.read_bytes()).hexdigest()
+    if p.suffix.lower() in {".md", ".txt"}:
+        return p.read_text(encoding="utf-8", errors="replace"), sha
+    global _converter
+    with _converter_lock:
+        if _converter is None:
+            try:
+                from docling.document_converter import DocumentConverter
+            except ImportError as e:
+                raise SystemExit(
+                    "This format needs the pdf extra: uv pip install 'docgraph-pro[pdf]'"
+                ) from e
+            _converter = DocumentConverter()
+        return _converter.convert(str(p)).document.export_to_markdown(), sha
 
 
 def _make_llm(settings: Settings):
@@ -181,7 +208,7 @@ def ingest_paths(
             note("parse", i, len(files))
             t0 = time.perf_counter()
             try:
-                md, sha = parse.parse(str(p))
+                md, sha = pro_parse(str(p))
             except SystemExit as e:
                 reports.append(IngestReport(str(p), status="failed", reason=str(e)))
                 emit("failed", path=str(p), reason=str(e), stage_failed="parse")

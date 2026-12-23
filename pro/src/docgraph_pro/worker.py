@@ -10,13 +10,11 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from docgraph import parse
-
 from . import confidence, db, queue
 from .config import Settings
 from .embeddings import get_embedder
 from .events import EventEmitter
-from .pipeline import _make_llm, _process_batch
+from .pipeline import _make_llm, _process_batch, pro_parse
 
 
 def run_worker(
@@ -111,7 +109,7 @@ def _run_batch(conn, items, settings, emb, llm, predicates, worker_id, log, note
         for item in items:
             qid, job_id, path, sha, doc_id, *_ = item
             mapped = queue.map_path(path, settings)
-            futs[qid] = pool.submit(parse.parse, mapped)
+            futs[qid] = pool.submit(pro_parse, mapped)
         for item in items:
             qid, job_id, path, sha, doc_id, complexity, attempts, max_attempts = item
             t0 = time.perf_counter()

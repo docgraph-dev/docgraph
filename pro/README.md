@@ -93,6 +93,20 @@ immunology and pharmacology — a reproducible, high-complexity ingestion benchm
 
 Standalone entry point: `docgraph-pro <command>` is identical to `docgraph pro <command>`.
 
+## Document formats
+
+Markdown and text are native. **PDF, Word (DOCX), PowerPoint (PPTX), Excel (XLSX)**,
+HTML and email parse through [docling](https://github.com/docling-project/docling)
+(the `[pdf]` extra) — layout-aware, with tables and OCR for scans:
+
+    uv pip install -e "./pro[pdf]"          # host
+    # container images include it by default (CPU torch, no CUDA bloat)
+
+Every format flows through the same pipeline: parse → metadata → evidenced
+extraction → resolution → append-only facts. Queue workers accept mixed-format
+batches; Excel sheets become markdown tables, slides become per-slide text.
+Legacy binary formats (`.doc`, `.ppt`, `.xls`) are not supported — save as OOXML.
+
 ## What Pro adds over core
 
 | Area | Core (v0.x) | Pro |
