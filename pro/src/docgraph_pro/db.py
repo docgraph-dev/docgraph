@@ -124,6 +124,26 @@ CREATE TABLE IF NOT EXISTS pro_events (
 );
 CREATE INDEX IF NOT EXISTS idx_events_run ON pro_events (run_id, id);
 
+CREATE TABLE IF NOT EXISTS pro_doc_metrics (
+    id BIGSERIAL PRIMARY KEY,
+    doc_id TEXT NOT NULL,
+    at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    kind TEXT NOT NULL DEFAULT 'ingest',
+    proposed INT NOT NULL DEFAULT 0,
+    kept INT NOT NULL DEFAULT 0,
+    gate_rate REAL NOT NULL DEFAULT 0,
+    mean_conf REAL NOT NULL DEFAULT 0,
+    anchor_strength REAL NOT NULL DEFAULT 0,
+    verified_rate REAL,
+    facts_final INT NOT NULL DEFAULT 0,
+    methods JSONB NOT NULL DEFAULT '[]',
+    extraction_tier TEXT NOT NULL DEFAULT 'llm',
+    tier1_score REAL,
+    escalated BOOLEAN NOT NULL DEFAULT FALSE,
+    reprocess_reason TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_doc_metrics ON pro_doc_metrics (doc_id, id DESC);
+
 CREATE TABLE IF NOT EXISTS pro_jobs (
     id TEXT PRIMARY KEY,
     label TEXT,
@@ -386,6 +406,15 @@ def migrate(conn: Connection, dim: int) -> None:
         "ALTER TABLE pro_reviews ADD CONSTRAINT pro_reviews_action_check "
         "CHECK (action IN ('accepted', 'rejected'))"
     )
+    for col, ddl in (
+        ("extraction_tier", "TEXT NOT NULL DEFAULT 'llm'"),
+        ("tier1_score", "REAL"),
+        ("escalated", "BOOLEAN NOT NULL DEFAULT FALSE"),
+        ("reprocess_reason", "TEXT"),
+    ):
+        conn.execute(
+            f"ALTER TABLE pro_doc_metrics ADD COLUMN IF NOT EXISTS {col} {ddl}"
+        )
     conn.execute(
         "INSERT INTO pro_settings(key, value) VALUES ('vector_dim', %s) "
         "ON CONFLICT (key) DO NOTHING",
@@ -435,9 +464,95 @@ def truncate_all(conn: Connection) -> None:
     conn.execute(
         "TRUNCATE pro_fact_vectors, pro_reviews, pro_audit, pro_embeddings, "
         "pro_aliases, pro_facts, pro_entities, pro_documents, pro_settings, pro_events, "
-        "pro_queue, pro_jobs, pro_workers RESTART IDENTITY CASCADE"
+        "pro_queue, pro_jobs, pro_workers, pro_doc_metrics RESTART IDENTITY CASCADE"
     )
     conn.commit()
+
+
+def record_doc_metrics(conn, doc_id: str, kind: str, proposed: int, kept: int,
+                       confs: list[float], anchors: list[bool], facts_final: int,
+                       methods: list[str], verified_rate: float | None = None,
+                       extraction_tier: str = "llm", tier1_score: float | None = None,
+                       escalated: bool = False, reprocess_reason: str | None = None) -> dict:
+    gate_rate = kept / proposed if proposed else 0.0
+    mean_conf = sum(confs) / len(confs) if confs else 0.0
+    anchor = sum(anchors) / len(anchors) if anchors else 0.0
+    row = conn.execute(
+        "INSERT INTO pro_doc_metrics "
+        "(doc_id, kind, proposed, kept, gate_rate, mean_conf, anchor_strength, "
+        " verified_rate, facts_final, methods, extraction_tier, tier1_score, "
+        " escalated, reprocess_reason) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s) RETURNING id, at",
+        (doc_id, kind, proposed, kept, gate_rate, mean_conf, anchor,
+         verified_rate, facts_final, json.dumps(methods), extraction_tier,
+         tier1_score, escalated, reprocess_reason),
+    ).fetchone()
+    return {
+        "doc_id": doc_id, "kind": kind, "proposed": proposed, "kept": kept,
+        "gate_rate": round(gate_rate, 4), "mean_conf": round(mean_conf, 4),
+        "anchor_strength": round(anchor, 4),
+        "verified_rate": round(verified_rate, 4) if verified_rate is not None else None,
+        "facts_final": facts_final, "methods": methods,
+        "extraction_tier": extraction_tier, "tier1_score": tier1_score,
+        "escalated": escalated, "reprocess_reason": reprocess_reason,
+        "metrics_id": row[0], "at": row[1].isoformat(),
+    }
+
+
+def doc_metrics(conn, doc_id: str) -> list[dict]:
+    rows = conn.execute(
+        "SELECT id, at, kind, proposed, kept, gate_rate, mean_conf, anchor_strength, "
+        "verified_rate, facts_final, methods, extraction_tier, tier1_score, "
+        "escalated, reprocess_reason FROM pro_doc_metrics "
+        "WHERE doc_id = %s ORDER BY id DESC LIMIT 20",
+        (doc_id,),
+    ).fetchall()
+    return [
+        {"metrics_id": i, "at": at.isoformat(), "kind": k, "proposed": p, "kept": kp,
+         "gate_rate": round(g, 4), "mean_conf": round(mc, 4),
+         "anchor_strength": round(a, 4),
+         "verified_rate": round(v, 4) if v is not None else None,
+         "facts_final": ff, "methods": m, "extraction_tier": t,
+         "tier1_score": ts, "escalated": esc, "reprocess_reason": rr}
+        for i, at, k, p, kp, g, mc, a, v, ff, m, t, ts, esc, rr in rows
+    ]
+
+
+def reprocessed_docs(conn, limit: int = 100) -> list[dict]:
+    """Documents re-processed for accuracy: tier-1 escalations and refinements,
+    with before/after metrics."""
+    rows = conn.execute(
+        """
+        SELECT d.id, d.title, d.path, m.kind, m.at, m.extraction_tier, m.tier1_score,
+               m.escalated, m.reprocess_reason, m.gate_rate, m.mean_conf,
+               m.verified_rate, m.facts_final
+        FROM pro_doc_metrics m JOIN pro_documents d ON d.id = m.doc_id
+        WHERE m.escalated OR m.kind = 'refine'
+        ORDER BY m.id DESC LIMIT %s
+        """,
+        (limit,),
+    ).fetchall()
+    out = []
+    for doc_id, title, path, kind, at, tier, ts, esc, rr, g, mc, v, ff in rows:
+        before = conn.execute(
+            "SELECT gate_rate, mean_conf, verified_rate, facts_final, extraction_tier "
+            "FROM pro_doc_metrics WHERE doc_id = %s AND kind = 'ingest' "
+            "ORDER BY id ASC LIMIT 1",
+            (doc_id,),
+        ).fetchone()
+        out.append({
+            "doc_id": doc_id, "title": title, "path": path, "kind": kind,
+            "at": at.isoformat(), "extraction_tier": tier, "tier1_score": ts,
+            "escalated": esc, "reason": rr,
+            "after": {"gate_rate": round(g, 4), "mean_conf": round(mc, 4),
+                      "verified_rate": round(v, 4) if v is not None else None,
+                      "facts_final": ff},
+            "before": ({"gate_rate": round(before[0], 4), "mean_conf": round(before[1], 4),
+                        "verified_rate": round(before[2], 4) if before[2] is not None else None,
+                        "facts_final": before[3], "extraction_tier": before[4]}
+                       if before else None),
+        })
+    return out
 
 
 def defaults(conn: Connection, as_of: str | None, known_at: str | None) -> dict:

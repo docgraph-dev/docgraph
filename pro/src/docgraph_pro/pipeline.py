@@ -22,7 +22,7 @@ from pathlib import Path
 from docgraph import extract
 from docgraph.models import ChunkExtraction, DocMeta
 
-from . import chunking, confidence, db, evidence, resolve
+from . import chunking, confidence, db, evidence, resolve, tiered
 from .config import Settings
 from .embeddings import Embedder, embed_cached, get_embedder, text_sha
 from .events import EventEmitter
@@ -130,13 +130,15 @@ def _retry_llm(llm, text, schema, system):
         return llm(text, schema, system)
 
 
-def _extract_chunk(llm, ch: str, doc_type: str, ontology: Ontology) -> ChunkExtraction:
+def _extract_chunk(llm, ch: str, doc_type: str, ontology: Ontology):
+    """Returns (extraction, proposed_count) — proposed is pre-gate, for metrics."""
     x = _retry_llm(
         llm,
         ch,
         ontology.chunk_schema(),
         SYSTEM_PROMPT.format(doc_type=doc_type),
     )
+    nprop = len(x.relations)
     nch = evidence.norm(ch)
     kept = []
     for r in x.relations:
@@ -144,7 +146,7 @@ def _extract_chunk(llm, ch: str, doc_type: str, ontology: Ontology) -> ChunkExtr
             r.predicate = ontology.normalize_predicate(r.predicate)
             kept.append(r)
     x.relations = kept
-    return x
+    return x, nprop
 
 
 def _superseded_doc_ids(conn, doc_id: str, meta: DocMeta) -> list[str]:
@@ -303,9 +305,31 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
             note("metadata", i, len(pending))
 
         live = [(p, md, sha, d) for p, md, sha, d in pending if d in metas]
+        results: dict[str, list[ChunkExtraction]] = {d: [] for _, _, _, d in live}
+        proposed_per_doc: dict[str, int] = {d: 0 for _, _, _, d in live}
+        tier_info: dict[str, dict] = {}
+        llm_docs = []
+        for p, md, sha, d in live:
+            if settings.tiered:
+                t1 = tiered.extract_tier1(md, settings.tier_threshold)
+                if t1.accepted:
+                    results[d] = [t1.extraction]
+                    proposed_per_doc[d] = t1.proposed
+                    tier_info[d] = {"extraction_tier": "regex", "tier1_score": t1.score,
+                                    "escalated": False, "reprocess_reason": None}
+                    emit("tier", d, str(p), tier="regex", score=t1.score,
+                         accepted=True, relations=len(t1.extraction.relations))
+                    continue
+                tier_info[d] = {"extraction_tier": "llm", "tier1_score": t1.score,
+                                "escalated": True, "reprocess_reason": t1.reason}
+                emit("escalated", d, str(p), tier1_score=t1.score, reason=t1.reason)
+            else:
+                tier_info[d] = {"extraction_tier": "llm", "tier1_score": None,
+                                "escalated": False, "reprocess_reason": None}
+            llm_docs.append((p, md, sha, d))
         tasks = [
             (d, ch)
-            for _, md, _, d in live
+            for _, md, _, d in llm_docs
             for ch in chunking.chunks(md)
         ]
         chunks_per_doc: dict[str, int] = {}
@@ -319,18 +343,18 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
         for idx, (d, _) in enumerate(tasks, 1):
             emit("extract", d, path_by_doc[d], chunk=idx,
                  chunks=chunks_per_doc[d], started=True)
-        results: dict[str, list[ChunkExtraction]] = {d: [] for _, _, _, d in live}
         chunk_errors: dict[str, list[str]] = {}
         chunk_seen: dict[str, int] = {}
         for i, ((d, _), fut) in enumerate(zip(tasks, chunk_futs), 1):
             chunk_seen[d] = chunk_seen.get(d, 0) + 1
             try:
-                x = fut.result()
+                x, nprop = fut.result()
                 results[d].append(x)
+                proposed_per_doc[d] += nprop
                 emit(
                     "extract", d, path_by_doc[d],
                     chunk=chunk_seen[d], chunks=chunks_per_doc[d],
-                    relations=len(x.relations),
+                    relations=len(x.relations), proposed=nprop,
                     seconds=round(time.perf_counter() - extract_t0, 3),
                 )
             except Exception as e:
@@ -345,8 +369,17 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
         xs = results[doc_id]
         emit("write", doc_id, str(p))
         try:
-            n, ent_new = _write_doc(
+            n, ent_new, confs, anchors = _write_doc(
                 conn, doc_id, sha, p, meta, xs, emb, settings, predicates, emit
+            )
+            ti = tier_info.get(doc_id, {})
+            metrics = db.record_doc_metrics(
+                conn, doc_id, "ingest", proposed_per_doc.get(doc_id, 0), n,
+                confs, anchors, n, [ti.get("extraction_tier", "llm")],
+                extraction_tier=ti.get("extraction_tier", "llm"),
+                tier1_score=ti.get("tier1_score"),
+                escalated=ti.get("escalated", False),
+                reprocess_reason=ti.get("reprocess_reason"),
             )
             conn.commit()
             secs = round(time.perf_counter() - t0, 3)
@@ -355,7 +388,9 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
                              seconds=secs, errors=chunk_errors.get(doc_id, []))
             )
             emit("done", doc_id, str(p), facts=n, entities_new=ent_new,
-                 seconds=secs, chunk_errors=chunk_errors.get(doc_id, []))
+                 seconds=secs, chunk_errors=chunk_errors.get(doc_id, []),
+                 extraction_tier=ti.get("extraction_tier", "llm"),
+                 escalated=ti.get("escalated", False), metrics=metrics)
         except Exception as e:
             conn.rollback()
             secs = round(time.perf_counter() - t0, 3)
@@ -367,7 +402,7 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
     return reports
 
 
-def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emit=None) -> tuple[int, int]:
+def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emit=None):
     conn.execute(
         "INSERT INTO pro_documents(id, sha256, path, title, doc_type, meta) "
         "VALUES (%s,%s,%s,%s,%s,%s::jsonb) "
@@ -381,6 +416,8 @@ def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emi
 
     seen: set[tuple] = set()
     rows: list[tuple] = []
+    confs: list[float] = []
+    anchors: list[bool] = []
     ent_new = 0
     types = {resolve.norm_name(e.name): e.type for x in xs for e in x.entities}
     for x in xs:
@@ -404,10 +441,16 @@ def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emi
                 has_valid_from=vf is not None,
             )
             rows.append((subject, r.predicate, object_, r.evidence, vf, sup, conf))
+            confs.append(conf)
+            ev_tokens = evidence.tokens(evidence.norm(r.evidence))
+            anchors.append(
+                evidence.coverage(subject, ev_tokens) >= 1.0
+                and evidence.coverage(object_, ev_tokens) >= 1.0
+            )
 
     if not rows:
         db.audit(conn, "ingest", {"doc_id": doc_id, "facts": 0})
-        return 0, ent_new
+        return 0, ent_new, confs, anchors
 
     ids = [r[0] for r in conn.execute(
         "INSERT INTO pro_facts "
@@ -434,4 +477,4 @@ def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emi
         emit("embed", doc_id, str(path), vectors=len(ids), model=emb.model)
     db.audit(conn, "ingest", {"doc_id": doc_id, "facts": len(rows), "supersedes_links":
                               sum(1 for r in rows if r[5] is not None)})
-    return len(rows), ent_new
+    return len(rows), ent_new, confs, anchors

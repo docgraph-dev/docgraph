@@ -217,6 +217,37 @@ def test_metrics_precision_recall_f1():
     assert rep.missed and rep.false_positives
 
 
+def test_regex_extract_policy_relations():
+    from docgraph_pro.tiered import regex_extract
+
+    md = (
+        "All permanent staff are entitled to 25 days of annual leave per leave year. "
+        "Annual leave must be approved by the employee's line manager before booking. "
+        "Up to 5 days of unused annual leave may be carried into the following leave year."
+    )
+    x, proposed = regex_extract(md)
+    preds = {r.predicate for r in x.relations}
+    assert {"entitled_to", "approved_by", "carried_into"} <= preds
+    assert proposed >= 3
+    for r in x.relations:
+        assert r.evidence in md or r.evidence.rstrip(".") in md
+
+
+def test_tier_assess_accept_and_escalate():
+    from docgraph_pro.tiered import extract_tier1
+
+    good = (
+        "All permanent staff are entitled to 25 days of annual leave per leave year. "
+        "Annual leave must be approved by the employee's line manager before booking. "
+        "Up to 5 days of unused annual leave may be carried into the following leave year."
+    )
+    t = extract_tier1(good)
+    assert t.accepted and t.score >= 0.7 and len(t.extraction.relations) >= 3
+    poor = "The committee reviewed the proposal. Attendance was recorded."
+    t2 = extract_tier1(poor)
+    assert not t2.accepted and t2.score < 0.7
+
+
 def test_metrics_relaxed_tier():
     from types import SimpleNamespace
 

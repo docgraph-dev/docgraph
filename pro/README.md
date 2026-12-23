@@ -138,6 +138,50 @@ Legacy binary formats (`.doc`, `.ppt`, `.xls`) are not supported — save as OOX
   both tiers plus the exact missed/false-positive triples. The test suite asserts
   P=R=F1=1.0 for the gate on the gold corpus (`tests/test_office_formats.py`).
 
+## Tiered extraction: regex first, LLM only if needed
+
+Ingestion tries a **deterministic regex tier** before any LLM call: a pattern
+library (entitlements, approvals, carry-over, supersession, issuance, references,
+treats/causes/associations, measurements, effective dates) extracts relations with
+their full sentence as verbatim evidence. A transparent quality score (yield +
+gate rate + predicate diversity) decides:
+
+- **score ≥ threshold (0.7)** → embed the regex results directly, no LLM cost;
+- **poor score / no matches** → **escalate to LLM extraction**, and the document
+  is flagged as *re-processed* with the reason and tier-1 score recorded.
+
+Controls: `DOCGRAPH_PRO_TIERED=0` or `pro ingest --llm-only` disables the regex
+tier; `DOCGRAPH_PRO_TIER_THRESHOLD` tunes the accept bar. An ML NER tier can be
+added between regex and LLM later (same interface). The dashboard shows a
+**Re-processed for accuracy** panel (escalations + refinements, before → after)
+and a per-row ↻ badge.
+
+## Per-document accuracy metrics & refinement
+
+Every ingested document records accuracy proxies (no gold needed): **gate pass
+rate** (kept/proposed relations), **mean confidence**, **anchor strength**
+(fraction of facts whose evidence fully mentions subject and object), and after
+refinement, **judge-verified rate**. They appear in the dashboard's document
+drawer (with history) and via `pro metrics <doc-id>` / `GET /documents/{id}/metrics`.
+
+**Refinement** re-processes a document with several methods to raise accuracy —
+no model change:
+
+    docgraph pro refine doc:abc123                 # standard + fine + verify
+    docgraph pro refine doc:abc123 --methods standard,fine --min-votes 2
+
+- **standard**: re-extract with the production prompt/chunking
+- **fine**: finer chunks (3000 chars) — catches relations diluted in big chunks
+- **verify**: an LLM judge decides entailment per relation and corrects predicate
+  confusion against the ontology (e.g. `issued_by` → `approved_by`)
+
+A relation is kept when the judge entails it, or ≥ `min_votes` extraction methods
+propose it. Application is **append-only**: confirmed facts get an `accepted`
+review, unconfirmed a `rejected` review, new discoveries are inserted as new
+facts; the fact rows themselves are never mutated. The dashboard drawer has a
+**Refine accuracy** button (also `POST /documents/{id}/refine`) with live progress
+over SSE and a before/after metrics history.
+
 ## What Pro adds over core
 
 | Area | Core (v0.x) | Pro |

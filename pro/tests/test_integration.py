@@ -494,6 +494,233 @@ def test_alias_reject(conn, settings, monkeypatch):
     assert resolve.resolve_object(conn, "Human Resourse") == "Human Resourse"
 
 
+def test_doc_metrics_recorded_on_ingest(conn, settings, docs, embedder, fake_llm):
+    from docgraph_pro import db
+
+    reports = ingest_paths([str(docs[0])], settings, embedder=embedder)
+    doc_id = reports[0].doc_id
+    rows = db.doc_metrics(conn, doc_id)
+    assert rows and rows[0]["kind"] == "ingest"
+    m = rows[0]
+    assert m["proposed"] >= m["kept"] >= 1
+    assert 0.0 <= m["gate_rate"] <= 1.0
+    assert m["methods"] == ["llm"]  # tiered=False fixture -> LLM extraction tier
+    assert m["facts_final"] == reports[0].facts
+
+
+def test_refine_confirms_append_only(conn, settings, docs, embedder, fake_llm, monkeypatch):
+    from docgraph.models import ChunkExtraction, DocMeta, Entity, Relation
+    from docgraph_pro import db
+    from docgraph_pro.refine import refine_document
+
+    reports = ingest_paths([str(docs[0])], settings, embedder=embedder)
+    doc_id = reports[0].doc_id
+    fid = conn.execute("SELECT id FROM pro_facts WHERE doc_id=%s", (doc_id,)).fetchone()[0]
+    before = conn.execute(
+        "SELECT object, evidence, status FROM pro_facts WHERE id=%s", (fid,)
+    ).fetchone()
+
+    def refine_llm(text, schema, system):
+        if getattr(schema, "__name__", "") == "Verdicts":
+            n = text.count("\n") + 1
+            return schema(verdicts=[
+                {"index": i, "entailed": True, "corrected_predicate": None, "reason": "ok"}
+                for i in range(n)
+            ])
+        if schema is DocMeta:
+            return DocMeta(title="Annual Leave Policy", doc_type="policy")
+        return ChunkExtraction(
+            entities=[Entity(name="Staff", type="Concept")],
+            relations=[Relation(
+                subject="Staff", predicate="entitled_to", object="25 days annual leave",
+                evidence="All permanent staff are entitled to 25 days of annual leave per leave year.",
+            )],
+        )
+
+    monkeypatch.setattr("docgraph_pro.refine._make_llm", lambda s: refine_llm)
+    report = refine_document(conn, settings, doc_id, emb=embedder, llm=refine_llm)
+    assert report["confirmed"] == 1 and report["rejected"] == 0 and report["added"] == 0
+    after = conn.execute(
+        "SELECT object, evidence, status FROM pro_facts WHERE id=%s", (fid,)
+    ).fetchone()
+    assert before == after  # fact row immutable; review appended instead
+    reviews = conn.execute(
+        "SELECT action FROM pro_reviews WHERE fact_id=%s ORDER BY id", (fid,)
+    ).fetchall()
+    assert reviews[-1][0] == "accepted"
+    m = db.doc_metrics(conn, doc_id)[0]
+    assert m["kind"] == "refine" and m["verified_rate"] == 1.0
+    assert "verify" in m["methods"]
+
+
+def test_refine_rejects_and_adds(conn, settings, embedder, tmp_path, monkeypatch):
+    from docgraph.models import ChunkExtraction, DocMeta, Entity, Relation
+    from docgraph_pro.refine import refine_document
+
+    doc = tmp_path / "refine.md"
+    doc.write_text(
+        "Title: Refine Policy\n"
+        "All permanent staff are entitled to 25 days of annual leave per leave year.\n"
+        "Up to 5 days of unused annual leave may be carried into the following leave year.\n",
+        encoding="utf-8",
+    )
+
+    def llm_v1(text, schema, system):
+        if schema is DocMeta:
+            return DocMeta(title="Refine Policy", doc_type="policy")
+        return ChunkExtraction(entities=[Entity(name="Staff", type="Concept")], relations=[
+            Relation(subject="Staff", predicate="entitled_to", object="25 days annual leave",
+                     evidence="All permanent staff are entitled to 25 days of annual leave per leave year."),
+        ])
+
+    reports = ingest_paths([str(doc)], settings, embedder=embedder, llm=llm_v1)
+    doc_id = reports[0].doc_id
+
+    def llm_v2(text, schema, system):
+        if getattr(schema, "__name__", "") == "Verdicts":
+            n = text.count("\n") + 1
+            return schema(verdicts=[
+                {"index": i, "entailed": True, "corrected_predicate": None, "reason": "ok"}
+                for i in range(n)
+            ])
+        if schema is DocMeta:
+            return DocMeta(title="Refine Policy", doc_type="policy")
+        return ChunkExtraction(entities=[], relations=[
+            Relation(subject="unused annual leave", predicate="carried_into",
+                     object="following leave year",
+                     evidence="Up to 5 days of unused annual leave may be carried into the following leave year."),
+        ])
+
+    report = refine_document(conn, settings, doc_id, emb=embedder, llm=llm_v2)
+    assert report["rejected"] == 1  # old entitlement claim not re-confirmed
+    assert report["added"] == 1     # newly discovered carry-over claim
+    statuses = dict(conn.execute(
+        "SELECT action, count(*) FROM pro_reviews WHERE reviewer='refine' GROUP BY action"
+    ).fetchall())
+    assert statuses.get("rejected") == 1 and statuses.get("accepted", 0) == 0
+    facts = conn.execute(
+        "SELECT object FROM pro_facts WHERE doc_id=%s ORDER BY id", (doc_id,)
+    ).fetchall()
+    assert len(facts) == 2  # append-only: old row kept, new row added
+
+
+def test_metrics_and_refine_api(conn, settings, docs, embedder, fake_llm, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from docgraph_pro import api
+
+    reports = ingest_paths([str(docs[0])], settings, embedder=embedder)
+    doc_id = reports[0].doc_id
+    monkeypatch.setattr(api, "get_embedder", lambda s: FakeEmbedder())
+    application = api.create_app(settings)
+    with TestClient(application) as client:
+        mets = client.get(f"/documents/{doc_id}/metrics").json()
+        assert mets and mets[0]["kind"] == "ingest"
+        r = client.post(f"/documents/{doc_id}/refine")
+        assert r.status_code == 200
+        assert r.json()["status"] == "started" and r.json()["run_id"]
+        page = client.get("/dashboard")
+        assert "Accuracy metrics" in page.text and "refine-btn" in page.text
+
+
+def test_tiered_regex_skips_llm(conn, settings, embedder, tmp_path):
+    from dataclasses import replace
+
+    from docgraph.models import DocMeta
+    from docgraph_pro import db
+
+    doc = tmp_path / "policy.md"
+    doc.write_text(
+        "Title: Tier Policy\n"
+        "All permanent staff are entitled to 25 days of annual leave per leave year.\n"
+        "Annual leave must be approved by the employee's line manager before booking.\n"
+        "Up to 5 days of unused annual leave may be carried into the following leave year.\n",
+        encoding="utf-8",
+    )
+
+    def meta_only_llm(text, schema, system):
+        if schema is DocMeta:
+            return DocMeta(title="Tier Policy", doc_type="policy")
+        raise AssertionError("LLM extraction must not run when tier 1 is accepted")
+
+    reports = ingest_paths([str(doc)], replace(settings, tiered=True),
+                           embedder=embedder, llm=meta_only_llm)
+    assert reports[0].status == "ingested" and reports[0].facts >= 3
+    m = db.doc_metrics(conn, reports[0].doc_id)[0]
+    assert m["extraction_tier"] == "regex" and m["escalated"] is False
+    assert m["tier1_score"] >= 0.7
+
+
+def test_tiered_escalates_to_llm(conn, settings, embedder, tmp_path):
+    from dataclasses import replace
+
+    from docgraph.models import ChunkExtraction, DocMeta, Entity, Relation
+    from docgraph_pro import db
+
+    doc = tmp_path / "prose.md"
+    doc.write_text(
+        "Title: Prose\nThe committee reviewed the proposal and recorded attendance.\n",
+        encoding="utf-8",
+    )
+
+    def llm(text, schema, system):
+        if schema is DocMeta:
+            return DocMeta(title="Prose", doc_type="other")
+        return ChunkExtraction(
+            entities=[Entity(name="committee", type="Organisation")],
+            relations=[Relation(
+                subject="committee", predicate="references", object="proposal",
+                evidence="The committee reviewed the proposal and recorded attendance.",
+            )],
+        )
+
+    reports = ingest_paths([str(doc)], replace(settings, tiered=True),
+                           embedder=embedder, llm=llm)
+    assert reports[0].status == "ingested" and reports[0].facts == 1
+    m = db.doc_metrics(conn, reports[0].doc_id)[0]
+    assert m["extraction_tier"] == "llm" and m["escalated"] is True
+    assert m["reprocess_reason"]
+
+
+def test_reprocessed_api(conn, settings, embedder, tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from fastapi.testclient import TestClient
+
+    from docgraph.models import ChunkExtraction, DocMeta, Entity, Relation
+    from docgraph_pro import api
+
+    doc = tmp_path / "prose2.md"
+    doc.write_text(
+        "Title: Prose2\nThe committee reviewed the proposal and recorded attendance.\n",
+        encoding="utf-8",
+    )
+
+    def llm(text, schema, system):
+        if schema is DocMeta:
+            return DocMeta(title="Prose2", doc_type="other")
+        return ChunkExtraction(
+            entities=[Entity(name="committee", type="Organisation")],
+            relations=[Relation(
+                subject="committee", predicate="references", object="proposal",
+                evidence="The committee reviewed the proposal and recorded attendance.",
+            )],
+        )
+
+    reports = ingest_paths([str(doc)], replace(settings, tiered=True),
+                           embedder=embedder, llm=llm)
+    doc_id = reports[0].doc_id
+    monkeypatch.setattr(api, "get_embedder", lambda s: FakeEmbedder())
+    application = api.create_app(settings)
+    with TestClient(application) as client:
+        rows = client.get("/reprocessed").json()
+        assert any(r["doc_id"] == doc_id and r["escalated"] for r in rows)
+        row = next(r for r in rows if r["doc_id"] == doc_id)
+        assert row["before"] and row["after"]
+        page = client.get("/dashboard")
+        assert "Re-processed for accuracy" in page.text
+
+
 def test_mcp_server_tools(settings, monkeypatch):
     from docgraph_pro import mcp_ext
 

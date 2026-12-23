@@ -56,15 +56,18 @@ def ingest(
     recursive: bool = typer.Option(False, "--recursive", "-r"),
     force: bool = typer.Option(False, "--force", help="Re-ingest even if sha256 unchanged"),
     concurrency: Optional[int] = typer.Option(None, "--concurrency", "-c"),
+    llm_only: bool = typer.Option(False, "--llm-only", help="Skip the regex tier; LLM for every doc"),
     as_json: bool = typer.Option(False, "--json"),
 ):
-    """Parallel, incremental ingestion with cached embeddings."""
+    """Parallel, incremental ingestion with cached embeddings (regex tier first)."""
     from .events import EventEmitter
     from .pipeline import ingest_paths
 
     settings = _settings(ctx)
     if concurrency:
         settings = replace(settings, concurrency=concurrency)
+    if llm_only:
+        settings = replace(settings, tiered=False)
     events = EventEmitter(settings)
     console = Console()
     with Progress(console=console, disable=as_json) as prog:
@@ -469,6 +472,91 @@ def corpus(
 
 
 @app.command()
+def refine(
+    ctx: typer.Context,
+    doc_id: str = typer.Argument(..., help="Document id, e.g. doc:abc123"),
+    methods: str = typer.Option("standard,fine,verify", "--methods"),
+    min_votes: int = typer.Option(2, "--min-votes"),
+    as_json: bool = typer.Option(False, "--json"),
+):
+    """Re-process a document with multiple methods to raise accuracy (append-only)."""
+    from . import db
+    from .events import EventEmitter
+    from .refine import refine_document
+
+    settings = _settings(ctx)
+    em = EventEmitter(settings)
+    with db.connection(settings) as conn:
+        report = refine_document(
+            conn, settings, doc_id,
+            methods=tuple(m.strip() for m in methods.split(",") if m.strip()),
+            min_votes=min_votes,
+            emit=lambda stage, d=None, p=None, **kw: em.emit(stage, d, p, **kw),
+        )
+    if as_json:
+        print(jsonlib.dumps(report, indent=2, default=str))
+        return
+    m = report["metrics"]
+    print(f"[bold]{doc_id}[/] refined ({', '.join(report['methods'])})")
+    print(f"  confirmed {report['confirmed']} · rejected {report['rejected']} · "
+          f"added {report['added']} → {report['facts_final']} facts")
+    print(f"  gate rate {m['gate_rate']:.2f} · mean conf {m['mean_conf']:.2f} · "
+          f"anchor {m['anchor_strength']:.2f}"
+          + (f" · verified {m['verified_rate']:.2f}" if m['verified_rate'] is not None else ""))
+
+
+@app.command()
+def metrics(
+    ctx: typer.Context,
+    doc_id: str = typer.Argument(...),
+    as_json: bool = typer.Option(False, "--json"),
+):
+    """Per-document accuracy metrics history (ingest + refinements)."""
+    from . import db
+
+    with db.connection(_settings(ctx)) as conn:
+        rows = db.doc_metrics(conn, doc_id)
+    if as_json:
+        print(jsonlib.dumps(rows, indent=2))
+        return
+    if not rows:
+        print("No metrics recorded for this document yet.")
+        return
+    for r in rows:
+        print(f"[{r['kind']:7s}] {r['at']}  proposed {r['proposed']} kept {r['kept']} "
+              f"gate {r['gate_rate']:.2f} conf {r['mean_conf']:.2f} "
+              f"anchor {r['anchor_strength']:.2f}"
+              + (f" verified {r['verified_rate']:.2f}" if r['verified_rate'] is not None else "")
+              + f" facts {r['facts_final']} ({', '.join(r['methods'])})")
+
+
+@app.command()
+def reprocessed(ctx: typer.Context, as_json: bool = typer.Option(False, "--json")):
+    """Documents re-processed for accuracy (tier-1 escalations and refinements)."""
+    from . import db
+
+    with db.connection(_settings(ctx)) as conn:
+        rows = db.reprocessed_docs(conn)
+    if as_json:
+        print(jsonlib.dumps(rows, indent=2))
+        return
+    if not rows:
+        print("No documents re-processed yet.")
+        return
+    for r in rows:
+        b, a = r["before"], r["after"]
+        delta = ""
+        if b:
+            delta = (f" | before gate {b['gate_rate']:.2f}/conf {b['mean_conf']:.2f}"
+                     f" → after gate {a['gate_rate']:.2f}/conf {a['mean_conf']:.2f}")
+        why = r["reason"] or ("refinement" if r["kind"] == "refine" else "escalated to LLM")
+        print(f"[bold]{r['doc_id']}[/] {r['title'] or r['path']}")
+        print(f"  {r['kind']} · tier {r['extraction_tier']}"
+              + (f" · tier1 score {r['tier1_score']:.2f}" if r['tier1_score'] is not None else "")
+              + f" · {why}{delta}")
+
+
+@app.command()
 def evaluate(
     ctx: typer.Context,
     live: bool = typer.Option(False, "--live", help="Real LLM extraction (uses DOCGRAPH_* config)"),
@@ -501,7 +589,7 @@ def evaluate(
             if live:
                 rels = []
                 for ch in chunking.chunks(md):
-                    rels.extend(_extract_chunk(llm, ch, "policy", ont).relations)
+                    rels.extend(_extract_chunk(llm, ch, "policy", ont)[0].relations)
             else:
                 rels = goldcorpus.gate_filter(goldcorpus.noisy_proposals(), md, ont)
             per_format[fmt] = metrics.evaluate(rels, goldcorpus.GOLD, ont)

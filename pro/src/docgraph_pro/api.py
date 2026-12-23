@@ -208,6 +208,41 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def run_ev(run_id: str):
         return events.run_events(app.state.settings, run_id)
 
+    @app.get("/documents/{doc_id}/metrics")
+    def doc_metrics(doc_id: str):
+        with conn() as c:
+            return db.doc_metrics(c, doc_id)
+
+    @app.get("/reprocessed")
+    def reprocessed(limit: int = 100):
+        with conn() as c:
+            return db.reprocessed_docs(c, limit)
+
+    @app.post("/documents/{doc_id}/refine")
+    async def doc_refine(doc_id: str, methods: str = "standard,fine,verify", min_votes: int = 2):
+        from starlette.concurrency import run_in_threadpool
+
+        from .refine import refine_document
+
+        emitter = EventEmitter(app.state.settings)
+        settings = app.state.settings
+        embedder = app.state.embedder
+        meths = tuple(m.strip() for m in methods.split(",") if m.strip())
+
+        def work():
+            try:
+                with db.connection(settings) as c:
+                    refine_document(
+                        c, settings, doc_id, methods=meths, min_votes=min_votes,
+                        emb=embedder,
+                        emit=lambda stage, d=None, p=None, **kw: emitter.emit(stage, d, p, **kw),
+                    )
+            except Exception as e:
+                emitter.emit("refine_failed", doc_id, reason=str(e))
+
+        asyncio.create_task(run_in_threadpool(work))
+        return {"run_id": emitter.run_id, "status": "started", "doc_id": doc_id}
+
     @app.get("/documents/{doc_id}/graph")
     def doc_graph(doc_id: str):
         with conn() as c:

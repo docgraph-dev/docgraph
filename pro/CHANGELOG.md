@@ -60,5 +60,20 @@
   wording elaboration); `--live` measures end-to-end extraction with the
   configured model; JSON reports via `--json/--out`; `metrics.py` +
   `goldcorpus.py` modules.
+- Per-document accuracy metrics (gate pass rate, mean confidence, anchor
+  strength, judge-verified rate) stored in `pro_doc_metrics`, shown in the
+  dashboard drawer with history; `pro metrics` CLI + `GET /documents/{id}/metrics`.
+- Accuracy refinement (`pro refine`, `POST /documents/{id}/refine`, dashboard
+  button): multi-method re-processing (standard + fine chunking + LLM entailment
+  judge with predicate correction), vote/judge consensus, append-only application
+  (accepted/rejected reviews + new facts), before/after metrics, live SSE progress.
+- Tiered extraction: deterministic regex tier first (policy/medical relation
+  patterns, verbatim sentence evidence); transparent quality score decides
+  embed-directly vs escalate-to-LLM; escalations recorded with reason + tier-1
+  score; `--llm-only` / `DOCGRAPH_PRO_TIERED` / `DOCGRAPH_PRO_TIER_THRESHOLD`.
+- Dashboard: explicit before → after refinement comparison in the document
+  drawer; "Re-processed for accuracy" panel (escalations + refinements with
+  before/after gate/confidence/verified/facts); ↻ re-processed row badge;
+  `pro reprocessed` CLI + `GET /reprocessed`.
 - Tests: 9 pure unit + 14 Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.

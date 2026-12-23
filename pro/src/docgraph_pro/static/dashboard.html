@@ -97,6 +97,16 @@
   .conf { font-weight: 600; color: var(--ink2); }
   #close { border: 1px solid var(--line); background: var(--panel); border-radius: 6px;
            padding: 4px 10px; cursor: pointer; }
+  .refine-btn { font-size: 11px; font-weight: 600; border: 1px solid var(--run);
+                color: var(--run); background: #eff6ff; border-radius: 6px;
+                padding: 3px 10px; cursor: pointer; margin-left: 8px; }
+  .refine-btn:disabled { opacity: .6; cursor: wait; }
+  .mrow { display: flex; align-items: center; gap: 8px; margin: 5px 0; font-size: 12px; }
+  .mlabel { width: 120px; color: var(--ink2); }
+  .mbar { flex: 1; height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; }
+  .mbar > i { display: block; height: 100%; background: var(--run); }
+  .mval { width: 90px; text-align: right; font-variant-numeric: tabular-nums; color: var(--ink); }
+  .ok { color: var(--ok); } .bad { color: var(--bad); }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 </style>
 </head>
@@ -163,6 +173,18 @@
     <span><i style="background:var(--s5)"></i>embed</span>
     <span style="margin-left:auto">timeline widths = share of document wall time</span>
   </div>
+
+  <div class="tablewrap" style="margin-top:16px">
+    <table>
+      <caption>Re-processed for accuracy — tier-1 escalations &amp; refinements (before → after)</caption>
+      <thead><tr>
+        <th>Document</th><th>Why</th><th>Tier</th><th>Gate before→after</th>
+        <th>Conf before→after</th><th>Verified</th><th>Facts</th>
+      </tr></thead>
+      <tbody id="reproc-rows"></tbody>
+    </table>
+    <div class="empty" id="reproc-empty">No documents re-processed yet.</div>
+  </div>
 </main>
 
 <aside id="drawer" aria-label="Document detail">
@@ -223,6 +245,35 @@ function apply(ev) {
   if (ev.stage === "run_end") { runEnd = ev.at; renderKpis(); return; }
   const key = ev.doc_id || ("path:" + ev.path);
   if (!ev.doc_id && !ev.path) return;
+  if (ev.stage === "refine_start" || ev.stage === "refine_method") {
+    if (openDoc === ev.doc_id) {
+      const b = document.getElementById("refine-btn");
+      if (b) b.textContent = "refining: " + (ev.detail.method || "…");
+    }
+    return;
+  }
+  if (ev.stage === "refine_done") {
+    if (openDoc === ev.doc_id) openDrawer(ev.doc_id);
+    pollReprocessed();
+    return;
+  }
+  if (ev.stage === "escalated" || ev.stage === "tier") {
+    const dd = docs.get(ev.doc_id);
+    if (dd) {
+      dd.tier = ev.detail.tier || (ev.stage === "escalated" ? "llm" : dd.tier);
+      dd.escalated = ev.stage === "escalated";
+      renderRows();
+    }
+    if (ev.stage === "escalated") pollReprocessed();
+    return;
+  }
+  if (ev.stage === "refine_failed") {
+    if (openDoc === ev.doc_id) {
+      const b = document.getElementById("refine-btn");
+      if (b) { b.disabled = false; b.textContent = "Refine failed — retry"; }
+    }
+    return;
+  }
   if (ev.doc_id && ev.path && docs.has("path:" + ev.path) && !docs.has(ev.doc_id)) {
     docs.set(ev.doc_id, docs.get("path:" + ev.path));
     docs.delete("path:" + ev.path);
@@ -354,6 +405,7 @@ function renderRows() {
     const notes = d.status === "failed"
       ? '<span class="err" title="' + esc(d.reason) + '">' + esc(d.reason) + "</span>"
       : d.status === "skipped" ? '<span class="stage">' + esc(d.reason || "") + "</span>"
+      : d.escalated ? '<span class="warnnote">↻ re-processed (tier-1 accuracy poor)</span>'
       : d.chunkErrors.length
         ? '<span class="warnnote">⚠ ' + d.chunkErrors.length + " chunk error(s)</span>"
         : d.meta.title ? '<span class="path">' + esc(d.meta.title) + "</span>" : "";
@@ -441,11 +493,15 @@ async function openDrawer(docId) {
   const body = $("d-body");
   body.innerHTML = '<p class="stage">loading…</p>';
   $("drawer").classList.add("open");
-  let g = null;
+  let g = null, mets = null;
   try {
     const r = await fetch("/documents/" + encodeURIComponent(docId) + "/graph");
     if (r.ok) g = await r.json();
   } catch (_) { /* offline / not ingested */ }
+  try {
+    const mr = await fetch("/documents/" + encodeURIComponent(docId) + "/metrics");
+    if (mr.ok) mets = await mr.json();
+  } catch (_) { /* no metrics yet */ }
   let html = "";
   if (d) {
     html += '<h3>Run status</h3><div class="meta">' +
@@ -467,6 +523,7 @@ async function openDrawer(docId) {
       "<span>effective from</span><b>" + esc(m.effective_from || "—") + "</b>" +
       "<span>supersedes</span><b>" + esc((m.supersedes || []).join(", ") || "—") + "</b>" +
       "<span>ingested</span><b>" + esc(fmtT(g.document.ingested_at)) + "</b></div>";
+    html += metricsPanel(docId, mets);
     html += "<h3>Entities (" + g.entities.length + ")</h3><div class='ents'>" +
       (g.entities.map((e) => "<span class='ent'>" + esc(e.name) +
         " <small>" + esc(e.type) + "</small></span>").join("") || "<span class='stage'>none</span>") +
@@ -485,8 +542,114 @@ async function openDrawer(docId) {
     }
   } else if (d && d.status !== "done") {
     html += "<p class='stage'>No graph yet — this document was " + esc(d.status) + ".</p>";
+    html += metricsPanel(docId, mets);
   }
   body.innerHTML = html;
+  const rb = document.getElementById("refine-btn");
+  if (rb) rb.addEventListener("click", async () => {
+    rb.disabled = true; rb.textContent = "refining…";
+    try {
+      await fetch("/documents/" + encodeURIComponent(docId) + "/refine", { method: "POST" });
+    } catch (_) { rb.disabled = false; rb.textContent = "Refine accuracy"; }
+  });
+}
+
+function mbar(label, value, text) {
+  const pct = Math.round((value || 0) * 100);
+  return "<div class='mrow'><span class='mlabel'>" + label + "</span>" +
+    "<span class='mbar'><i style='width:" + pct + "%'></i></span>" +
+    "<span class='mval'>" + (text != null ? text : pct + "%") + "</span></div>";
+}
+
+function delta(after, before) {
+  if (before == null || after == null) return "";
+  const d = after - before;
+  const sign = d > 0 ? "+" : "";
+  const cls = d > 0 ? "ok" : (d < 0 ? "bad" : "");
+  return " <span class='" + cls + "' style='font-weight:600'>(" + sign + d.toFixed(2) + ")</span>";
+}
+
+function metricsPanel(docId, mets) {
+  let h = "<h3>Accuracy metrics <button id='refine-btn' class='refine-btn'>Refine accuracy</button></h3>";
+  if (!mets || !mets.length) {
+    return h + "<p class='stage'>No metrics recorded yet.</p>";
+  }
+  const m = mets[0];
+  const before = mets.find((x) => x.kind === "ingest");
+  const after = mets.find((x) => x.kind === "refine");
+  h += "<div class='meta' style='margin-bottom:8px'>" +
+    "<span>latest</span><b>" + esc(m.kind) + " · " + esc(fmtT(m.at)) + "</b>" +
+    "<span>extraction tier</span><b>" + esc(m.extraction_tier || "llm") +
+    (m.escalated ? " (escalated — re-processed)" : "") + "</b>" +
+    (m.tier1_score != null ? "<span>tier-1 score</span><b>" + m.tier1_score.toFixed(2) + "</b>" : "") +
+    (m.reprocess_reason ? "<span>reason</span><b>" + esc(m.reprocess_reason) + "</b>" : "") +
+    "<span>methods</span><b>" + esc((m.methods || []).join(", ")) + "</b>" +
+    "<span>facts</span><b>" + m.facts_final + "</b>" +
+    "<span>proposed → kept</span><b>" + m.proposed + " → " + m.kept + "</b></div>";
+  if (before && after) {
+    h += "<h3 style='margin-top:12px'>Before → after refinement</h3>";
+    h += mbar("gate pass rate", after.gate_rate,
+      Math.round(before.gate_rate * 100) + "% → " + Math.round(after.gate_rate * 100) + "%" +
+      delta(after.gate_rate, before.gate_rate));
+    h += mbar("mean confidence", after.mean_conf,
+      before.mean_conf.toFixed(2) + " → " + after.mean_conf.toFixed(2) +
+      delta(after.mean_conf, before.mean_conf));
+    h += mbar("anchor strength", after.anchor_strength,
+      Math.round(before.anchor_strength * 100) + "% → " + Math.round(after.anchor_strength * 100) + "%" +
+      delta(after.anchor_strength, before.anchor_strength));
+    if (after.verified_rate != null)
+      h += mbar("judge verified", after.verified_rate, Math.round(after.verified_rate * 100) + "%");
+    h += "<div class='stage'>facts " + before.facts_final + " → " + after.facts_final + "</div>";
+  } else {
+    h += mbar("gate pass rate", m.gate_rate);
+    h += mbar("mean confidence", m.mean_conf);
+    h += mbar("anchor strength", m.anchor_strength);
+    if (m.verified_rate != null) h += mbar("judge verified", m.verified_rate);
+  }
+  if (mets.length > 1) {
+    h += "<h3 style='margin-top:14px'>History</h3>";
+    for (const prev of mets.slice(1, 6)) {
+      h += "<div class='stage' style='margin:2px 0'>" + esc(prev.kind) + " · " +
+        esc(fmtT(prev.at)) + " — gate " + Math.round(prev.gate_rate * 100) +
+        "% · conf " + prev.mean_conf.toFixed(2) + " · facts " + prev.facts_final +
+        (prev.verified_rate != null ? " · verified " + Math.round(prev.verified_rate * 100) + "%" : "") +
+        "</div>";
+    }
+  }
+  return h;
+}
+
+async function pollReprocessed() {
+  try {
+    const r = await fetch("/reprocessed");
+    if (!r.ok) return;
+    const rows = await r.json();
+    const tb = $("reproc-rows");
+    tb.innerHTML = "";
+    $("reproc-empty").hidden = rows.length > 0;
+    for (const r2 of rows) {
+      const b = r2.before, a = r2.after;
+      const tr = document.createElement("tr");
+      const why = r2.reason || (r2.kind === "refine" ? "refinement" : "escalated to LLM");
+      const cell = (bv, av, pct) => {
+        const f = (v) => v == null ? "—" : (pct ? Math.round(v * 100) + "%" : v.toFixed(2));
+        return f(bv) + " → " + f(av) + (bv != null && av != null ? delta(av, bv) : "");
+      };
+      tr.innerHTML =
+        "<td><div class='doc'>" + esc(r2.title || r2.doc_id) + "</div>" +
+        "<div class='path'>" + esc(r2.doc_id) + "</div></td>" +
+        "<td><span class='badge " + (r2.kind === "refine" ? "done" : "running") + "'>" +
+        esc(r2.kind) + "</span> <span class='stage'>" + esc(why) + "</span></td>" +
+        "<td class='stage'>" + esc(r2.extraction_tier) +
+        (r2.tier1_score != null ? " (" + r2.tier1_score.toFixed(2) + ")" : "") + "</td>" +
+        "<td class='time'>" + cell(b && b.gate_rate, a.gate_rate, true) + "</td>" +
+        "<td class='time'>" + cell(b && b.mean_conf, a.mean_conf, false) + "</td>" +
+        "<td class='time'>" + (a.verified_rate != null ? Math.round(a.verified_rate * 100) + "%" : "—") + "</td>" +
+        "<td class='facts'>" + (b ? b.facts_final + " → " : "") + a.facts_final + "</td>";
+      tr.addEventListener("click", () => openDrawer(r2.doc_id));
+      tb.appendChild(tr);
+    }
+  } catch (_) { /* best-effort */ }
 }
 
 $("close").addEventListener("click", () => { $("drawer").classList.remove("open"); openDoc = null; });
@@ -533,6 +696,8 @@ async function pollFleet() {
   setInterval(tick, 500);
   pollFleet();
   setInterval(pollFleet, 3000);
+  pollReprocessed();
+  setInterval(pollReprocessed, 10000);
 })();
 </script>
 </body>
