@@ -22,7 +22,7 @@ from pathlib import Path
 from docgraph import extract
 from docgraph.models import ChunkExtraction, DocMeta
 
-from . import chunking, confidence, db, evidence, resolve, tiered
+from . import cascade, chunking, confidence, db, evidence, resolve, tiered
 from .config import Settings
 from .embeddings import Embedder, embed_cached, get_embedder, text_sha
 from .events import EventEmitter
@@ -94,7 +94,7 @@ def pro_parse(path: str) -> tuple[str, str]:
         return _converter.convert(str(p)).document.export_to_markdown(), sha
 
 
-def _make_llm(settings: Settings):
+def _make_llm(settings: Settings, model: str | None = None):
     """Pro-owned extraction client: same env config as core, but with a real
     timeout so a hung model surfaces as a failed document instead of an
     endless stage on the dashboard."""
@@ -106,7 +106,7 @@ def _make_llm(settings: Settings):
         timeout=settings.llm_timeout,
         max_retries=0,
     )
-    model = os.getenv("DOCGRAPH_MODEL", "qwen3:14b")
+    model = model or os.getenv("DOCGRAPH_MODEL", "qwen3:14b")
 
     def call(text, schema, system):
         r = client.chat.completions.parse(
@@ -116,6 +116,7 @@ def _make_llm(settings: Settings):
                 {"role": "user", "content": text},
             ],
             response_format=schema,
+            max_tokens=1536,
         )
         return r.choices[0].message.parsed
 
@@ -309,8 +310,23 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
         proposed_per_doc: dict[str, int] = {d: 0 for _, _, _, d in live}
         tier_info: dict[str, dict] = {}
         llm_docs = []
+        md_by_doc = {d: md for _, md, _, d in live}
         for p, md, sha, d in live:
-            if settings.tiered:
+            if settings.cascade:
+                ct = cascade.cheap_tiers(md, metas[d].doc_type, settings, ontology)
+                if ct:
+                    results[d] = [ct.extraction]
+                    proposed_per_doc[d] = ct.proposed
+                    tier_info[d] = {"extraction_tier": ct.tier, "tier1_score": ct.score,
+                                    "escalated": False, "reprocess_reason": None}
+                    emit("tier", d, str(p), tier=ct.tier, score=ct.score,
+                         accepted=True, relations=len(ct.extraction.relations))
+                    continue
+                tier_info[d] = {"extraction_tier": "llm", "tier1_score": None,
+                                "escalated": True,
+                                "reprocess_reason": "cheap tiers below threshold"}
+                emit("escalated", d, str(p), reason="cheap tiers below threshold")
+            elif settings.tiered:
                 t1 = tiered.extract_tier1(md, settings.tier_threshold)
                 if t1.accepted:
                     results[d] = [t1.extraction]
@@ -363,6 +379,46 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
                      chunk=chunk_seen[d], chunks=chunks_per_doc[d], error=str(e))
             note("extract", i, len(tasks))
 
+        # big-LLM tier: used only when the judge says small-LLM accuracy is poor
+        if settings.big_model:
+            big_llm = _make_llm(settings, model=settings.big_model)
+            llm_ids = {d for _, _, _, d in llm_docs}
+            big_meta: dict[str, float] = {}
+            for d in llm_ids:
+                x = ChunkExtraction(
+                    entities=[], relations=[r for xx in results[d] for r in xx.relations]
+                )
+                rate, esc = cascade.judge_gate(
+                    x, llm, ontology, settings.judge_sample, settings.big_threshold
+                )
+                tier_info[d]["verified_rate"] = rate
+                if esc:
+                    big_meta[d] = rate
+            big_tasks = [
+                (d, ch) for d in big_meta for ch in chunking.chunks(md_by_doc[d])
+            ]
+            if big_tasks:
+                note("big_extract", 0, len(big_tasks))
+                big_futs = [
+                    pool.submit(_extract_chunk, big_llm, ch, metas[d].doc_type, ontology)
+                    for d, ch in big_tasks
+                ]
+                big_results: dict[str, list] = {d: [] for d in big_meta}
+                for i, ((d, _), fut) in enumerate(zip(big_tasks, big_futs), 1):
+                    try:
+                        bx, bn = fut.result()
+                        big_results[d].append(bx)
+                        proposed_per_doc[d] += bn
+                    except Exception as e:
+                        chunk_errors.setdefault(d, []).append(f"big: {e}")
+                    note("big_extract", i, len(big_tasks))
+                for d, rate in big_meta.items():
+                    if big_results[d]:
+                        results[d] = big_results[d]
+                        tier_info[d].update(extraction_tier="big_llm", escalated_big=True)
+                        emit("escalated", d, path_by_doc[d], big=True, verified_rate=rate,
+                             reason=f"judge verified {rate:.2f} < {settings.big_threshold:.2f}")
+
     for p, md, sha, doc_id in live:
         t0 = started[doc_id]
         meta = metas[doc_id]
@@ -376,6 +432,7 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
             metrics = db.record_doc_metrics(
                 conn, doc_id, "ingest", proposed_per_doc.get(doc_id, 0), n,
                 confs, anchors, n, [ti.get("extraction_tier", "llm")],
+                verified_rate=ti.get("verified_rate"),
                 extraction_tier=ti.get("extraction_tier", "llm"),
                 tier1_score=ti.get("tier1_score"),
                 escalated=ti.get("escalated", False),

@@ -138,23 +138,31 @@ Legacy binary formats (`.doc`, `.ppt`, `.xls`) are not supported — save as OOX
   both tiers plus the exact missed/false-positive triples. The test suite asserts
   P=R=F1=1.0 for the gate on the gold corpus (`tests/test_office_formats.py`).
 
-## Tiered extraction: regex first, LLM only if needed
+## Cascading extraction: regex → ML → LLM, accuracy-gated
 
-Ingestion tries a **deterministic regex tier** before any LLM call: a pattern
-library (entitlements, approvals, carry-over, supersession, issuance, references,
-treats/causes/associations, measurements, effective dates) extracts relations with
-their full sentence as verbatim evidence. A transparent quality score (yield +
-gate rate + predicate diversity) decides:
+Extraction is a **cascade** — cheap tiers handle most documents, expensive ones
+run only when accuracy justifies:
 
-- **score ≥ threshold (0.7)** → embed the regex results directly, no LLM cost;
-- **poor score / no matches** → **escalate to LLM extraction**, and the document
-  is flagged as *re-processed* with the reason and tier-1 score recorded.
+1. **Deterministic regex** — pattern library (entitlements, approvals, carry-over,
+   supersession, issuance, references, treats/causes/associations, measurements,
+   dates) with verbatim sentence evidence. No model cost.
+2. **ML: GLiNER zero-shot NER** (`[ml]` extra) — flexible entity types (strong on
+   medical terms) + cue-based relations. CPU, no GPU contention.
+3. **Small LLM** — the structured extractor (e.g. Qwen2.5-3B).
+4. **Big LLM** — used **only when the judge gate fails**: a sample of the small
+   model's facts is checked for entailment, and the bigger model runs only if the
+   verified-rate is below `DOCGRAPH_PRO_BIG_THRESHOLD`.
 
-Controls: `DOCGRAPH_PRO_TIERED=0` or `pro ingest --llm-only` disables the regex
-tier; `DOCGRAPH_PRO_TIER_THRESHOLD` tunes the accept bar. An ML NER tier can be
-added between regex and LLM later (same interface). The dashboard shows a
-**Re-processed for accuracy** panel (escalations + refinements, before → after)
-and a per-row ↻ badge.
+Each tier is scored (yield + evidence-gate rate + predicate diversity +
+confidence); the first tier clearing `DOCGRAPH_PRO_CASCADE_THRESHOLD` (0.7) wins
+and is embedded directly. The winning tier and verified-rate are recorded per
+document; escalations show in the **Re-processed for accuracy** panel (before →
+after) with a ↻ row badge. Global chunk parallelism is preserved.
+
+Controls: `DOCGRAPH_PRO_CASCADE=0` falls back to the simple regex tier
+(`DOCGRAPH_PRO_TIERED`); `--llm-only` forces the LLM; `DOCGRAPH_PRO_CASCADE_ML=0`
+skips GLiNER; `DOCGRAPH_PRO_BIG_MODEL` enables the big tier (empty = disabled,
+the default on constrained hardware — enable on production compute).
 
 ## Per-document accuracy metrics & refinement
 

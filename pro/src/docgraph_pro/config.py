@@ -21,6 +21,13 @@ class Settings:
     path_map: str = ""
     tiered: bool = True
     tier_threshold: float = 0.7
+    cascade: bool = True
+    cascade_ml: bool = True
+    cascade_threshold: float = 0.7
+    gliner_model: str = "gliner-community/gliner_small-v2.5"
+    big_model: str = ""  # empty = big-LLM tier disabled (enable on production compute)
+    big_threshold: float = 0.7
+    judge_sample: int = 6
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -37,4 +44,11 @@ class Settings:
             path_map=os.getenv("DOCGRAPH_PRO_PATH_MAP", ""),
             tiered=os.getenv("DOCGRAPH_PRO_TIERED", "1") not in ("0", "false", "no"),
             tier_threshold=float(os.getenv("DOCGRAPH_PRO_TIER_THRESHOLD", "0.7")),
+            cascade=os.getenv("DOCGRAPH_PRO_CASCADE", "1") not in ("0", "false", "no"),
+            cascade_ml=os.getenv("DOCGRAPH_PRO_CASCADE_ML", "1") not in ("0", "false", "no"),
+            cascade_threshold=float(os.getenv("DOCGRAPH_PRO_CASCADE_THRESHOLD", "0.7")),
+            gliner_model=os.getenv("DOCGRAPH_PRO_GLINER_MODEL", "gliner-community/gliner_small-v2.5"),
+            big_model=os.getenv("DOCGRAPH_PRO_BIG_MODEL", ""),
+            big_threshold=float(os.getenv("DOCGRAPH_PRO_BIG_THRESHOLD", "0.7")),
+            judge_sample=int(os.getenv("DOCGRAPH_PRO_JUDGE_SAMPLE", "6")),
         )

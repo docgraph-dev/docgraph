@@ -16,7 +16,7 @@ COPY src ./core/src
 COPY pro/pyproject.toml pro/README.md ./pro/
 COPY pro/src ./pro/src
 
-RUN pip install --no-cache-dir ./core "./pro[pdf]"
+RUN pip install --no-cache-dir ./core "./pro[pdf,ml]"
 
 EXPOSE 8000
 

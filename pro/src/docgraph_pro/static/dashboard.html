@@ -152,7 +152,20 @@
 <main>
   <div class="tablewrap">
     <table>
-      <caption id="cap">Documents in the selected run — click a row for its entities and relationships</caption>
+      <caption>Pipelines — grouped runs · click a pipeline to drill into its documents &amp; stages</caption>
+      <thead><tr>
+        <th style="width:24px"></th><th>Pipeline</th><th>Progress</th>
+        <th>Running stages</th><th>Done</th><th>Failed</th><th>Skipped</th>
+        <th>Facts</th><th>Elapsed</th>
+      </tr></thead>
+      <tbody id="pipeline-rows"></tbody>
+    </table>
+    <div class="empty" id="pipeline-empty" hidden>No pipelines yet.</div>
+  </div>
+
+  <div class="tablewrap" style="margin-top:16px">
+    <table>
+      <caption id="cap">Documents — select a pipeline above · click a row for entities &amp; relationships</caption>
       <thead><tr>
         <th>Document</th><th>Status</th><th>Stage</th><th>Time</th>
         <th>Facts</th><th>Stage timeline</th><th>Notes</th>
@@ -176,14 +189,25 @@
 
   <div class="tablewrap" style="margin-top:16px">
     <table>
-      <caption>Re-processed for accuracy — tier-1 escalations &amp; refinements (before → after)</caption>
+      <caption>Re-processed for accuracy — grouped · click a group to drill into before → after</caption>
+      <thead><tr>
+        <th style="width:24px"></th><th>Group</th><th>Documents</th>
+        <th>Avg gate before→after</th><th>Avg conf before→after</th><th>Avg verified</th>
+      </tr></thead>
+      <tbody id="reproc-group-rows"></tbody>
+    </table>
+    <div class="empty" id="reproc-empty">No documents re-processed yet.</div>
+  </div>
+
+  <div class="tablewrap" style="margin-top:12px">
+    <table>
+      <caption id="reproc-cap">Re-processed documents — detail</caption>
       <thead><tr>
         <th>Document</th><th>Why</th><th>Tier</th><th>Gate before→after</th>
         <th>Conf before→after</th><th>Verified</th><th>Facts</th>
       </tr></thead>
       <tbody id="reproc-rows"></tbody>
     </table>
-    <div class="empty" id="reproc-empty">No documents re-processed yet.</div>
   </div>
 </main>
 
@@ -206,6 +230,82 @@ const fmtT = (iso) => new Date(iso).toLocaleTimeString();
 let runs = [], selRun = null, following = true;
 let docs = new Map(), models = {}, runStart = null, runEnd = null, totalFiles = 0;
 let lastId = 0, clockOffset = 0, openDoc = null;
+let runState = new Map();
+let reprocData = [], reprocGroup = null;
+
+// SSE maintains only the live stage histogram per run; settled counters come
+// from the /runs poll (authoritative), so replay never double-counts.
+function aggregate(ev) {
+  const det = ev.detail || {};
+  let rs = runState.get(ev.run_id);
+  if (!rs) { rs = { docStage: new Map() }; runState.set(ev.run_id, rs); }
+  if (!rs.docStage) rs.docStage = new Map();
+  if (ev.stage === "run_start") { rs.docStage.clear(); }
+  else if (ev.doc_id) {
+    if (["done", "failed", "skipped"].includes(ev.stage)) rs.docStage.delete(ev.doc_id);
+    else if (STAGES.includes(ev.stage) && !det.started) rs.docStage.set(ev.doc_id, ev.stage);
+  }
+}
+
+function stageChips(rs) {
+  const counts = {};
+  for (const s of rs.docStage.values()) counts[s] = (counts[s] || 0) + 1;
+  const parts = STAGES.filter((s) => counts[s]).map((s) =>
+    "<span class='chip' style='padding:1px 7px'><i style='display:inline-block;width:8px;height:8px;border-radius:2px;background:" +
+    SCOLOR[s] + ";margin-right:4px'></i>" + s + " " + counts[s] + "</span>");
+  return parts.join(" ") || "<span class='stage'>idle</span>";
+}
+
+function renderPipelines() {
+  const tb = $("pipeline-rows");
+  tb.innerHTML = "";
+  const list = [...runs].sort((a, b) => {
+    const aa = a.finished_at ? 1 : 0, ab = b.finished_at ? 1 : 0;
+    if (aa !== ab) return aa - ab;
+    return Date.parse(b.started) - Date.parse(a.started);
+  });
+  $("pipeline-empty").hidden = list.length > 0;
+  for (const meta of list) {
+    const id = meta.run_id;
+    const rs = runState.get(id) || { docStage: new Map() };
+    const total = meta.total || 0;
+    const settled = (meta.done || 0) + (meta.failed || 0) + (meta.skipped || 0);
+    const pct = total ? Math.round(settled / total * 100) : 0;
+    const end = meta.finished_at ? Date.parse(meta.finished_at) : serverNow();
+    const elapsed = meta.started ? fmtS(end - Date.parse(meta.started)) : "—";
+    const active = !meta.finished_at;
+    const tr = document.createElement("tr");
+    tr.style.cursor = "pointer";
+    if (id === selRun) tr.style.background = "#eff6ff";
+    tr.innerHTML =
+      "<td>" + (id === selRun ? "▾" : "▸") + "</td>" +
+      "<td><div class='doc'>" + esc(meta.label || id) + "</div>" +
+      "<div class='path'>" + esc(id) + (active ? " · <span class='ok'>active</span>" : " · finished") + "</div></td>" +
+      "<td><div class='bar' style='min-width:90px'><i style='width:" + pct + "%'></i></div>" +
+      "<span class='stage'>" + settled + "/" + total + "</span></td>" +
+      "<td>" + stageChips(rs) + "</td>" +
+      "<td class='facts ok'>" + (meta.done || 0) + "</td>" +
+      "<td class='facts" + (meta.failed ? " bad" : "") + "'>" + (meta.failed || 0) + "</td>" +
+      "<td class='facts'>" + (meta.skipped || 0) + "</td>" +
+      "<td class='facts'>" + (meta.facts || 0) + "</td>" +
+      "<td class='time'>" + elapsed + "</td>";
+    tr.addEventListener("click", () => { selectRun(id, true); $("cap").scrollIntoView({ behavior: "smooth", block: "start" }); });
+    tb.appendChild(tr);
+  }
+}
+
+async function pollRuns() {
+  try {
+    const r = await fetch("/runs");
+    if (!r.ok) return;
+    const data = await r.json();
+    runs = data.runs || [];
+    if (data.models && data.models.extraction_model && !models.extraction_model) {
+      models = data.models; renderModels();
+    }
+    renderPipelines();
+  } catch (_) { /* best-effort */ }
+}
 
 function serverNow() { return Date.now() - clockOffset; }
 function syncClock(iso) { clockOffset = Date.now() - Date.parse(iso); }
@@ -422,7 +522,7 @@ function renderRows() {
   }
 }
 
-function renderAll() { renderKpis(); renderRows(); }
+function renderAll() { renderKpis(); renderRows(); renderPipelines(); }
 
 function tick() {
   if (!selRun) return;
@@ -442,6 +542,14 @@ async function loadRuns() {
   if (!r.ok) throw new Error("store not ready");
   const data = await r.json();
   runs = data.runs || [];
+  for (const run of runs) {
+    const rs = runState.get(run.run_id) || { docStage: new Map() };
+    rs.label = run.label || rs.label || "";
+    rs.total = run.total || rs.total || 0;
+    rs.done = run.done || 0; rs.failed = run.failed || 0; rs.skipped = run.skipped || 0;
+    rs.facts = run.facts || 0; rs.started = run.started; rs.ended = run.finished_at;
+    runState.set(run.run_id, rs);
+  }
   if (data.models && data.models.extraction_model) { models = data.models; renderModels(); }
   const sel = $("runsel");
   sel.innerHTML = "";
@@ -464,7 +572,12 @@ async function selectRun(runId, resetFollow) {
   const r = await fetch("/runs/" + encodeURIComponent(runId) + "/events");
   const evs = await r.json();
   resetRun();
-  for (const ev of evs) { lastId = Math.max(lastId, ev.id); apply(ev); }
+  const rs = runState.get(runId) || { docStage: new Map() };
+  rs.docStage = new Map(); runState.set(runId, rs);
+  for (const ev of evs) { lastId = Math.max(lastId, ev.id); aggregate(ev); apply(ev); }
+  const meta = runs.find((x) => x.run_id === runId);
+  $("cap").textContent = "Documents — " + (meta && meta.label ? meta.label : runId) +
+    " · click a row for entities & relationships";
   renderAll();
 }
 
@@ -475,6 +588,7 @@ function connect() {
   es.addEventListener("ingest", (e) => {
     const ev = JSON.parse(e.data);
     lastId = Math.max(lastId, ev.id);
+    aggregate(ev);
     if (following && ev.stage === "run_start" && ev.run_id !== selRun) {
       selRun = ev.run_id;
       const o = document.createElement("option");
@@ -483,6 +597,7 @@ function connect() {
       resetRun();
     }
     if (ev.run_id === selRun) apply(ev);
+    renderPipelines();
   });
 }
 
@@ -623,33 +738,84 @@ async function pollReprocessed() {
   try {
     const r = await fetch("/reprocessed");
     if (!r.ok) return;
-    const rows = await r.json();
-    const tb = $("reproc-rows");
-    tb.innerHTML = "";
-    $("reproc-empty").hidden = rows.length > 0;
-    for (const r2 of rows) {
-      const b = r2.before, a = r2.after;
-      const tr = document.createElement("tr");
-      const why = r2.reason || (r2.kind === "refine" ? "refinement" : "escalated to LLM");
-      const cell = (bv, av, pct) => {
-        const f = (v) => v == null ? "—" : (pct ? Math.round(v * 100) + "%" : v.toFixed(2));
-        return f(bv) + " → " + f(av) + (bv != null && av != null ? delta(av, bv) : "");
-      };
-      tr.innerHTML =
-        "<td><div class='doc'>" + esc(r2.title || r2.doc_id) + "</div>" +
-        "<div class='path'>" + esc(r2.doc_id) + "</div></td>" +
-        "<td><span class='badge " + (r2.kind === "refine" ? "done" : "running") + "'>" +
-        esc(r2.kind) + "</span> <span class='stage'>" + esc(why) + "</span></td>" +
-        "<td class='stage'>" + esc(r2.extraction_tier) +
-        (r2.tier1_score != null ? " (" + r2.tier1_score.toFixed(2) + ")" : "") + "</td>" +
-        "<td class='time'>" + cell(b && b.gate_rate, a.gate_rate, true) + "</td>" +
-        "<td class='time'>" + cell(b && b.mean_conf, a.mean_conf, false) + "</td>" +
-        "<td class='time'>" + (a.verified_rate != null ? Math.round(a.verified_rate * 100) + "%" : "—") + "</td>" +
-        "<td class='facts'>" + (b ? b.facts_final + " → " : "") + a.facts_final + "</td>";
-      tr.addEventListener("click", () => openDrawer(r2.doc_id));
-      tb.appendChild(tr);
-    }
+    reprocData = await r.json();
+    renderReprocGroups();
+    renderReprocDetail();
   } catch (_) { /* best-effort */ }
+}
+
+function reprocGroups() {
+  return [
+    { key: "escalated", label: "Escalations — tier-1 accuracy poor → LLM",
+      rows: reprocData.filter((r) => r.kind === "ingest") },
+    { key: "refine", label: "Refinements — multi-method re-processing",
+      rows: reprocData.filter((r) => r.kind === "refine") },
+  ];
+}
+
+function avg(rows, sel) {
+  const vals = rows.map(sel).filter((v) => v != null);
+  return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+}
+
+function renderReprocGroups() {
+  const tb = $("reproc-group-rows");
+  tb.innerHTML = "";
+  $("reproc-empty").hidden = reprocData.length > 0;
+  for (const g of reprocGroups()) {
+    const wb = g.rows.filter((r) => r.before);
+    const gb = avg(wb, (r) => r.before.gate_rate), ga = avg(g.rows, (r) => r.after.gate_rate);
+    const cb = avg(wb, (r) => r.before.mean_conf), ca = avg(g.rows, (r) => r.after.mean_conf);
+    const va = avg(g.rows, (r) => r.after.verified_rate);
+    const f = (v, pct) => v == null ? "—" : (pct ? Math.round(v * 100) + "%" : v.toFixed(2));
+    const tr = document.createElement("tr");
+    tr.style.cursor = "pointer";
+    if (reprocGroup === g.key) tr.style.background = "#eff6ff";
+    tr.innerHTML =
+      "<td>" + (reprocGroup === g.key ? "▾" : "▸") + "</td>" +
+      "<td><div class='doc'>" + esc(g.label) + "</div></td>" +
+      "<td class='facts'>" + g.rows.length + "</td>" +
+      "<td class='time'>" + f(gb, true) + " → " + f(ga, true) + delta(ga, gb) + "</td>" +
+      "<td class='time'>" + f(cb, false) + " → " + f(ca, false) + delta(ca, cb) + "</td>" +
+      "<td class='time'>" + f(va, true) + "</td>";
+    tr.addEventListener("click", () => {
+      reprocGroup = reprocGroup === g.key ? null : g.key;
+      renderReprocGroups(); renderReprocDetail();
+    });
+    tb.appendChild(tr);
+  }
+}
+
+function renderReprocDetail() {
+  const rows = reprocGroup ? reprocData.filter((r) =>
+    (reprocGroup === "refine" ? r.kind === "refine" : r.kind === "ingest")) : reprocData;
+  $("reproc-cap").textContent = "Re-processed documents — " +
+    (reprocGroup ? (reprocGroup === "refine" ? "refinements" : "escalations") : "all") +
+    " (" + rows.length + ")";
+  const tb = $("reproc-rows");
+  tb.innerHTML = "";
+  for (const r2 of rows) {
+    const b = r2.before, a = r2.after;
+    const tr = document.createElement("tr");
+    const why = r2.reason || (r2.kind === "refine" ? "refinement" : "escalated to LLM");
+    const cell = (bv, av, pct) => {
+      const f = (v) => v == null ? "—" : (pct ? Math.round(v * 100) + "%" : v.toFixed(2));
+      return f(bv) + " → " + f(av) + (bv != null && av != null ? delta(av, bv) : "");
+    };
+    tr.innerHTML =
+      "<td><div class='doc'>" + esc(r2.title || r2.doc_id) + "</div>" +
+      "<div class='path'>" + esc(r2.doc_id) + "</div></td>" +
+      "<td><span class='badge " + (r2.kind === "refine" ? "done" : "running") + "'>" +
+      esc(r2.kind) + "</span> <span class='stage'>" + esc(why) + "</span></td>" +
+      "<td class='stage'>" + esc(r2.extraction_tier) +
+      (r2.tier1_score != null ? " (" + r2.tier1_score.toFixed(2) + ")" : "") + "</td>" +
+      "<td class='time'>" + cell(b && b.gate_rate, a.gate_rate, true) + "</td>" +
+      "<td class='time'>" + cell(b && b.mean_conf, a.mean_conf, false) + "</td>" +
+      "<td class='time'>" + (a.verified_rate != null ? Math.round(a.verified_rate * 100) + "%" : "—") + "</td>" +
+      "<td class='facts'>" + (b ? b.facts_final + " → " : "") + a.facts_final + "</td>";
+    tr.addEventListener("click", () => openDrawer(r2.doc_id));
+    tb.appendChild(tr);
+  }
 }
 
 $("close").addEventListener("click", () => { $("drawer").classList.remove("open"); openDoc = null; });
@@ -696,6 +862,8 @@ async function pollFleet() {
   setInterval(tick, 500);
   pollFleet();
   setInterval(pollFleet, 3000);
+  pollRuns();
+  setInterval(pollRuns, 4000);
   pollReprocessed();
   setInterval(pollReprocessed, 10000);
 })();

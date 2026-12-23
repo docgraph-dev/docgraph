@@ -48,9 +48,10 @@ class FakeEmbedder:
 
 @pytest.fixture
 def settings():
-    # tiered=False keeps the deterministic LLM path for pipeline tests;
-    # production defaults to regex-first (tiered=True), covered by dedicated tests
-    return Settings(dsn=TEST_DSN, embed_provider="local", concurrency=4, tiered=False)
+    # tiered=False/cascade=False keep the deterministic LLM path for pipeline
+    # tests; production defaults to the cascade, covered by dedicated tests
+    return Settings(dsn=TEST_DSN, embed_provider="local", concurrency=4,
+                    tiered=False, cascade=False)
 
 
 @pytest.fixture

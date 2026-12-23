@@ -1,0 +1,411 @@
+{
+  "mode": "live",
+  "per_format": {
+    "md": {
+      "tp": 0,
+      "fp": 2,
+      "fn": 3,
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0,
+      "relaxed": {
+        "tp": 1,
+        "fp": 1,
+        "fn": 2,
+        "precision": 0.5,
+        "recall": 0.3333,
+        "f1": 0.4
+      },
+      "matched": [],
+      "false_positives": [
+        [
+          "staff",
+          "entitled_to",
+          "25 days of annual leave per leave year"
+        ],
+        [
+          "annual leave",
+          "requires",
+          "approval by the employee s line manager before booking"
+        ]
+      ],
+      "missed": [
+        [
+          "staff",
+          "entitled_to",
+          "25 days annual leave"
+        ],
+        [
+          "annual leave",
+          "approved_by",
+          "employee s line manager"
+        ],
+        [
+          "unused annual leave",
+          "carried_into",
+          "following leave year"
+        ]
+      ]
+    },
+    "docx": {
+      "tp": 0,
+      "fp": 3,
+      "fn": 3,
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0,
+      "relaxed": {
+        "tp": 2,
+        "fp": 1,
+        "fn": 1,
+        "precision": 0.6667,
+        "recall": 0.6667,
+        "f1": 0.6667
+      },
+      "matched": [],
+      "false_positives": [
+        [
+          "staff",
+          "entitled_to",
+          "25 days of annual leave per leave year"
+        ],
+        [
+          "annual leave",
+          "requires",
+          "approval by the employee s line manager before booking"
+        ],
+        [
+          "annual leave",
+          "carried_into",
+          "the following leave year"
+        ]
+      ],
+      "missed": [
+        [
+          "staff",
+          "entitled_to",
+          "25 days annual leave"
+        ],
+        [
+          "annual leave",
+          "approved_by",
+          "employee s line manager"
+        ],
+        [
+          "unused annual leave",
+          "carried_into",
+          "following leave year"
+        ]
+      ]
+    },
+    "pptx": {
+      "tp": 0,
+      "fp": 2,
+      "fn": 3,
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0,
+      "relaxed": {
+        "tp": 1,
+        "fp": 1,
+        "fn": 2,
+        "precision": 0.5,
+        "recall": 0.3333,
+        "f1": 0.4
+      },
+      "matched": [],
+      "false_positives": [
+        [
+          "staff",
+          "entitled_to",
+          "25 days of annual leave per leave year"
+        ],
+        [
+          "annual leave",
+          "requires",
+          "approval by the employee s line manager before booking"
+        ]
+      ],
+      "missed": [
+        [
+          "staff",
+          "entitled_to",
+          "25 days annual leave"
+        ],
+        [
+          "annual leave",
+          "approved_by",
+          "employee s line manager"
+        ],
+        [
+          "unused annual leave",
+          "carried_into",
+          "following leave year"
+        ]
+      ]
+    },
+    "xlsx": {
+      "tp": 0,
+      "fp": 3,
+      "fn": 3,
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0,
+      "relaxed": {
+        "tp": 2,
+        "fp": 1,
+        "fn": 1,
+        "precision": 0.6667,
+        "recall": 0.6667,
+        "f1": 0.6667
+      },
+      "matched": [],
+      "false_positives": [
+        [
+          "staff",
+          "entitled_to",
+          "25 days of annual leave per leave year"
+        ],
+        [
+          "employee",
+          "requires",
+          "approval by the employee s line manager before booking annual leave"
+        ],
+        [
+          "annual leave",
+          "carried_into",
+          "up to 5 days of unused annual leave in the following leave year"
+        ]
+      ],
+      "missed": [
+        [
+          "staff",
+          "entitled_to",
+          "25 days annual leave"
+        ],
+        [
+          "annual leave",
+          "approved_by",
+          "employee s line manager"
+        ],
+        [
+          "unused annual leave",
+          "carried_into",
+          "following leave year"
+        ]
+      ]
+    },
+    "pdf": {
+      "tp": 0,
+      "fp": 3,
+      "fn": 3,
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0,
+      "relaxed": {
+        "tp": 2,
+        "fp": 1,
+        "fn": 1,
+        "precision": 0.6667,
+        "recall": 0.6667,
+        "f1": 0.6667
+      },
+      "matched": [],
+      "false_positives": [
+        [
+          "permanent staff",
+          "entitled_to",
+          "25 days of annual leave"
+        ],
+        [
+          "employee",
+          "requires",
+          "approval from line manager"
+        ],
+        [
+          "annual leave",
+          "carried_into",
+          "following leave year"
+        ]
+      ],
+      "missed": [
+        [
+          "staff",
+          "entitled_to",
+          "25 days annual leave"
+        ],
+        [
+          "annual leave",
+          "approved_by",
+          "employee s line manager"
+        ],
+        [
+          "unused annual leave",
+          "carried_into",
+          "following leave year"
+        ]
+      ]
+    }
+  },
+  "overall": {
+    "tp": 0,
+    "fp": 13,
+    "fn": 15,
+    "precision": 0.0,
+    "recall": 0.0,
+    "f1": 0.0,
+    "relaxed": {
+      "tp": 8,
+      "fp": 5,
+      "fn": 7,
+      "precision": 0.6154,
+      "recall": 0.5333,
+      "f1": 0.5714
+    },
+    "matched": [],
+    "false_positives": [
+      [
+        "staff",
+        "entitled_to",
+        "25 days of annual leave per leave year"
+      ],
+      [
+        "annual leave",
+        "requires",
+        "approval by the employee s line manager before booking"
+      ],
+      [
+        "staff",
+        "entitled_to",
+        "25 days of annual leave per leave year"
+      ],
+      [
+        "annual leave",
+        "requires",
+        "approval by the employee s line manager before booking"
+      ],
+      [
+        "annual leave",
+        "carried_into",
+        "the following leave year"
+      ],
+      [
+        "staff",
+        "entitled_to",
+        "25 days of annual leave per leave year"
+      ],
+      [
+        "annual leave",
+        "requires",
+        "approval by the employee s line manager before booking"
+      ],
+      [
+        "staff",
+        "entitled_to",
+        "25 days of annual leave per leave year"
+      ],
+      [
+        "employee",
+        "requires",
+        "approval by the employee s line manager before booking annual leave"
+      ],
+      [
+        "annual leave",
+        "carried_into",
+        "up to 5 days of unused annual leave in the following leave year"
+      ],
+      [
+        "permanent staff",
+        "entitled_to",
+        "25 days of annual leave"
+      ],
+      [
+        "employee",
+        "requires",
+        "approval from line manager"
+      ],
+      [
+        "annual leave",
+        "carried_into",
+        "following leave year"
+      ]
+    ],
+    "missed": [
+      [
+        "staff",
+        "entitled_to",
+        "25 days annual leave"
+      ],
+      [
+        "annual leave",
+        "approved_by",
+        "employee s line manager"
+      ],
+      [
+        "unused annual leave",
+        "carried_into",
+        "following leave year"
+      ],
+      [
+        "staff",
+        "entitled_to",
+        "25 days annual leave"
+      ],
+      [
+        "annual leave",
+        "approved_by",
+        "employee s line manager"
+      ],
+      [
+        "unused annual leave",
+        "carried_into",
+        "following leave year"
+      ],
+      [
+        "staff",
+        "entitled_to",
+        "25 days annual leave"
+      ],
+      [
+        "annual leave",
+        "approved_by",
+        "employee s line manager"
+      ],
+      [
+        "unused annual leave",
+        "carried_into",
+        "following leave year"
+      ],
+      [
+        "staff",
+        "entitled_to",
+        "25 days annual leave"
+      ],
+      [
+        "annual leave",
+        "approved_by",
+        "employee s line manager"
+      ],
+      [
+        "unused annual leave",
+        "carried_into",
+        "following leave year"
+      ],
+      [
+        "staff",
+        "entitled_to",
+        "25 days annual leave"
+      ],
+      [
+        "annual leave",
+        "approved_by",
+        "employee s line manager"
+      ],
+      [
+        "unused annual leave",
+        "carried_into",
+        "following leave year"
+      ]
+    ]
+  }
+}

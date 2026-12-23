@@ -71,6 +71,21 @@
   patterns, verbatim sentence evidence); transparent quality score decides
   embed-directly vs escalate-to-LLM; escalations recorded with reason + tier-1
   score; `--llm-only` / `DOCGRAPH_PRO_TIERED` / `DOCGRAPH_PRO_TIER_THRESHOLD`.
+- Cascading extraction (`cascade.py`): deterministic regex → GLiNER zero-shot NER
+  (`[ml]` extra) → small LLM → big LLM. Cheap tiers handle most documents; a
+  unified quality score (yield + gate rate + diversity + confidence) gates each
+  tier. The small→big LLM step is judge-gated: the bigger model runs only when a
+  sampled entailment verified-rate is below `DOCGRAPH_PRO_BIG_THRESHOLD`. Winning
+  tier + verified-rate recorded per document. Big tier disabled by default
+  (`DOCGRAPH_PRO_BIG_MODEL` empty); enable on production compute. Global chunk
+  parallelism preserved.
+- Throughput tuning: extraction `max_tokens=1536` cap eliminates runaway
+  generations (also fixes context-overflow chunk failures); measured +43%
+  document throughput on the reference laptop. Speed sweep (`pro/perf_probe.py`):
+  on a firmware-capped GPU moderate parallelism wins (parallel 8 > 4 > 16); q8 KV
+  and larger models reduced throughput. 3B Q4 + parallel 8 + bf16 KV + cap is the
+  optimal local config (~0.20 chunks/s, 83 tok/s); 7B Q4 was ~7x slower and scored
+  lower on the gold benchmark — bigger is not better under this cap.
 - Dashboard: explicit before → after refinement comparison in the document
   drawer; "Re-processed for accuracy" panel (escalations + refinements with
   before/after gate/confidence/verified/facts); ↻ re-processed row badge;
