@@ -90,5 +90,11 @@
   drawer; "Re-processed for accuracy" panel (escalations + refinements with
   before/after gate/confidence/verified/facts); ↻ re-processed row badge;
   `pro reprocessed` CLI + `GET /reprocessed`.
+- Dashboard ops console: inline actions (accept/reject facts, approve/reject
+  aliases, retry dead-letter, refine); document filter/sort/pagination;
+  dead-letter panel with retry; alias review queue panel; throughput sparkline
+  (docs/min) and per-stage p50/p95 latency from `pro_stage_times`. New endpoints:
+  `/queue/dead`, `/queue/{id}/retry`, `/aliases` (+approve/reject),
+  `/metrics/throughput`, `/metrics/stages`.
 - Tests: 9 pure unit + 14 Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.

@@ -218,6 +218,58 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         with conn() as c:
             return db.reprocessed_docs(c, limit)
 
+    @app.get("/queue/dead")
+    def queue_dead(limit: int = 100):
+        with conn() as c:
+            return db.dead_items(c, limit)
+
+    @app.post("/queue/{queue_id}/retry")
+    def queue_retry(queue_id: int):
+        with conn() as c:
+            ok = db.retry_item(c, queue_id)
+            c.commit()
+        if not ok:
+            raise HTTPException(404, f"No dead-letter item {queue_id}")
+        return {"id": queue_id, "status": "queued"}
+
+    @app.get("/aliases")
+    def aliases_pending():
+        from . import resolve
+
+        with conn() as c:
+            return resolve.pending_aliases(c)
+
+    @app.post("/aliases/{alias}/approve")
+    def alias_approve(alias: str):
+        from . import resolve
+
+        with conn() as c:
+            try:
+                resolve.approve_alias(c, alias)
+                c.commit()
+            except SystemExit as e:
+                raise HTTPException(404, str(e))
+        return {"alias": alias, "status": "approved"}
+
+    @app.post("/aliases/{alias}/reject")
+    def alias_reject(alias: str):
+        from . import resolve
+
+        with conn() as c:
+            resolve.reject_alias(c, alias)
+            c.commit()
+        return {"alias": alias, "status": "rejected"}
+
+    @app.get("/metrics/throughput")
+    def metrics_throughput(minutes: int = 60):
+        with conn() as c:
+            return db.throughput_series(c, minutes)
+
+    @app.get("/metrics/stages")
+    def metrics_stages(minutes: int = 60):
+        with conn() as c:
+            return db.stage_percentiles(c, minutes)
+
     @app.post("/documents/{doc_id}/refine")
     async def doc_refine(doc_id: str, methods: str = "standard,fine,verify", min_votes: int = 2):
         from starlette.concurrency import run_in_threadpool

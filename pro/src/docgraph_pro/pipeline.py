@@ -235,6 +235,8 @@ def ingest_paths(
                 continue
             doc_id = f"doc:{sha[:12]}"
             started[doc_id] = t0
+            db.record_stage_time(conn, doc_id, events.run_id if events else "",
+                                 "parse", time.perf_counter() - t0)
             emit("parse", doc_id, str(p), sha=sha, chars=len(md))
             if not force and conn.execute(
                 "SELECT 1 FROM pro_documents WHERE sha256 = %s", (sha,)
@@ -254,7 +256,7 @@ def ingest_paths(
         ontology = Ontology.load()
         reports.extend(
             _process_batch(conn, pending, settings, emb, llm, predicates, ontology,
-                           emit, started, note)
+                           emit, started, note, run_id=events.run_id if events else "")
         )
         if any(r.status == "ingested" and r.facts for r in reports):
             # fresh planner stats immediately after bulk writes; without this the
@@ -264,7 +266,8 @@ def ingest_paths(
     return finish()
 
 
-def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit, started, note):
+def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit, started, note,
+                   run_id=""):
     """Shared parallel phases (metadata -> extract -> resolve/write), used by both
     direct ingest and queue workers. emit(stage, doc_id, path, **detail) routes
     events to the right run/job."""
@@ -291,9 +294,11 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
             try:
                 metas[doc_id] = meta_futs[doc_id].result()
                 m = metas[doc_id]
+                meta_secs = round(time.perf_counter() - meta_t0, 3)
+                db.record_stage_time(conn, doc_id, run_id, "metadata", meta_secs)
                 emit(
                     "metadata", doc_id, str(p),
-                    seconds=round(time.perf_counter() - meta_t0, 3),
+                    seconds=meta_secs,
                     title=m.title, doc_type=m.doc_type,
                     effective_from=m.effective_from, supersedes=m.supersedes,
                 )
@@ -378,6 +383,9 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
                 emit("extract", d, path_by_doc[d],
                      chunk=chunk_seen[d], chunks=chunks_per_doc[d], error=str(e))
             note("extract", i, len(tasks))
+        extract_secs = round(time.perf_counter() - extract_t0, 3)
+        for d in {d for _, _, _, d in llm_docs}:
+            db.record_stage_time(conn, d, run_id, "extract", extract_secs)
 
         # big-LLM tier: used only when the judge says small-LLM accuracy is poor
         if settings.big_model:
@@ -438,8 +446,9 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
                 escalated=ti.get("escalated", False),
                 reprocess_reason=ti.get("reprocess_reason"),
             )
-            conn.commit()
             secs = round(time.perf_counter() - t0, 3)
+            db.record_stage_time(conn, doc_id, run_id, "write", secs)
+            conn.commit()
             reports.append(
                 IngestReport(str(p), doc_id, "ingested", facts=n,
                              seconds=secs, errors=chunk_errors.get(doc_id, []))

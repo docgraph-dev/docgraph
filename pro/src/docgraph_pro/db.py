@@ -182,6 +182,16 @@ CREATE TABLE IF NOT EXISTS pro_workers (
     processed INT NOT NULL DEFAULT 0,
     failed INT NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS pro_stage_times (
+    id BIGSERIAL PRIMARY KEY,
+    doc_id TEXT,
+    run_id TEXT,
+    stage TEXT NOT NULL,
+    seconds REAL NOT NULL,
+    at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_stage_times ON pro_stage_times (stage, at DESC);
 """
 
 # Effective status at known_at: latest review wins, else the fact's own status.
@@ -464,7 +474,8 @@ def truncate_all(conn: Connection) -> None:
     conn.execute(
         "TRUNCATE pro_fact_vectors, pro_reviews, pro_audit, pro_embeddings, "
         "pro_aliases, pro_facts, pro_entities, pro_documents, pro_settings, pro_events, "
-        "pro_queue, pro_jobs, pro_workers, pro_doc_metrics RESTART IDENTITY CASCADE"
+        "pro_queue, pro_jobs, pro_workers, pro_doc_metrics, pro_stage_times "
+        "RESTART IDENTITY CASCADE"
     )
     conn.commit()
 
@@ -582,3 +593,64 @@ def vec_literal(vec: list[float]) -> str:
 
 def parse_vec(value) -> list[float]:
     return json.loads(value) if isinstance(value, str) else list(value)
+
+
+def record_stage_time(conn, doc_id: str, run_id: str, stage: str, seconds: float) -> None:
+    conn.execute(
+        "INSERT INTO pro_stage_times(doc_id, run_id, stage, seconds) VALUES (%s,%s,%s,%s)",
+        (doc_id, run_id, stage, round(seconds, 3)),
+    )
+
+
+def stage_percentiles(conn, minutes: int = 60) -> list[dict]:
+    rows = conn.execute(
+        """
+        SELECT stage, count(*),
+               percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds),
+               percentile_cont(0.95) WITHIN GROUP (ORDER BY seconds)
+        FROM pro_stage_times
+        WHERE at > now() - (%s || ' minutes')::interval
+        GROUP BY stage ORDER BY stage
+        """,
+        (minutes,),
+    ).fetchall()
+    return [
+        {"stage": s, "count": n, "p50": round(p50, 3), "p95": round(p95, 3)}
+        for s, n, p50, p95 in rows
+    ]
+
+
+def throughput_series(conn, minutes: int = 60) -> list[dict]:
+    rows = conn.execute(
+        """
+        SELECT date_trunc('minute', finished_at) AS m, count(*)
+        FROM pro_queue
+        WHERE status = 'done' AND finished_at > now() - (%s || ' minutes')::interval
+        GROUP BY m ORDER BY m
+        """,
+        (minutes,),
+    ).fetchall()
+    return [{"t": m.isoformat(), "done": n} for m, n in rows]
+
+
+def dead_items(conn, limit: int = 100) -> list[dict]:
+    rows = conn.execute(
+        "SELECT id, job_id, path, doc_id, attempts, last_error, finished_at "
+        "FROM pro_queue WHERE status = 'dead' ORDER BY id DESC LIMIT %s",
+        (limit,),
+    ).fetchall()
+    return [
+        {"id": i, "job_id": j, "path": p, "doc_id": d, "attempts": a,
+         "error": e, "finished_at": f.isoformat() if f else None}
+        for i, j, p, d, a, e, f in rows
+    ]
+
+
+def retry_item(conn, queue_id: int) -> bool:
+    row = conn.execute(
+        "UPDATE pro_queue SET status='queued', attempts=0, claimed_by=NULL, "
+        "claimed_at=NULL, retry_after=NULL, last_error=NULL, finished_at=NULL "
+        "WHERE id = %s AND status = 'dead' RETURNING id",
+        (queue_id,),
+    ).fetchone()
+    return row is not None
