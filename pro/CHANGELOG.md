@@ -157,5 +157,14 @@
   prioritizes low-confidence facts about central entities (calibrated confidence
   × PageRank), so corrections that propagate furthest surface first; default
   polling stays a fast confidence ordering. New `GET /calibration`.
+- Robust self-correction (judge keystone): a single judge reject no longer
+  quarantines a fact. A grounding guard keeps facts whose subject+object are
+  strongly anchored in the evidence (`DOCGRAPH_PRO_VERIFY_GUARD`, coverage ≥ 0.8)
+  — fixing the measured judge false-negatives (0% acceptance on well-grounded
+  high-confidence facts). Genuinely suspect (weakly-grounded) rejects are
+  re-judged once and quarantined only on consensus (`DOCGRAPH_PRO_VERIFY_CONSENSUS`).
+  Verification now targets the least-confident facts first. Contradictions are
+  conservatively auto-resolved (keep newer valid_from / clearly higher confidence,
+  reject the other append-only; ambiguous pairs stay open for humans).
 - Tests: 9 pure unit + Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.

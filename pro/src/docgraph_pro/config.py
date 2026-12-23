@@ -30,6 +30,8 @@ class Settings:
     judge_sample: int = 6
     verify_on_ingest: bool = True
     verify_sample: int = 8
+    verify_guard: float = 0.8
+    verify_consensus: bool = True
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -55,4 +57,6 @@ class Settings:
             judge_sample=int(os.getenv("DOCGRAPH_PRO_JUDGE_SAMPLE", "6")),
             verify_on_ingest=os.getenv("DOCGRAPH_PRO_VERIFY", "1") not in ("0", "false", "no"),
             verify_sample=int(os.getenv("DOCGRAPH_PRO_VERIFY_SAMPLE", "8")),
+            verify_guard=float(os.getenv("DOCGRAPH_PRO_VERIFY_GUARD", "0.8")),
+            verify_consensus=os.getenv("DOCGRAPH_PRO_VERIFY_CONSENSUS", "1") not in ("0", "false", "no"),
         )

@@ -202,12 +202,16 @@ correction, and measures/promotes better configurations — all append-only and 
 ### Phase 1 — self-correction
 
 - **Verification on ingest** (`DOCGRAPH_PRO_VERIFY=1`, default on): a sampled entailment
-  judge (`DOCGRAPH_PRO_VERIFY_SAMPLE=8`) checks newly written facts against their evidence;
-  unentailed facts are quarantined with an append-only `rejected` review (`auto-verify`),
-  never deleted.
-- **Contradiction detection**: same subject + predicate with conflicting objects is flagged
-  in `pro_contradictions` (deduped pairs, resolvable). `pro contradictions [--all]` ·
-  `GET /contradictions`.
+  judge (`DOCGRAPH_PRO_VERIFY_SAMPLE=8`) checks the **least-confident** facts first. A single
+  reject does not quarantine: a **grounding guard** keeps facts whose subject+object are
+  strongly anchored in the evidence (`DOCGRAPH_PRO_VERIFY_GUARD`, coverage ≥ 0.8 — catches
+  judge false-negatives), and weakly-grounded rejects are re-judged and quarantined only on
+  **consensus** (`DOCGRAPH_PRO_VERIFY_CONSENSUS`). Quarantine is an append-only `rejected`
+  review (`auto-verify`), never a delete.
+- **Contradiction detection + auto-resolution**: same subject + predicate with conflicting
+  objects is flagged in `pro_contradictions`; conservative auto-resolution keeps the newer
+  (`valid_from`) or clearly higher-confidence fact and rejects the other (append-only),
+  leaving ambiguous pairs open for humans. `pro contradictions [--all]` · `GET /contradictions`.
 - **Feedback store**: every human and judge verdict is logged to `pro_feedback` as labeled
   learning data — the fuel for Phase 2. `pro feedback` · `GET /feedback`.
 

@@ -42,20 +42,102 @@ def _llm(entailed):
     return llm
 
 
-def test_verify_quarantines_unentailed(conn, settings, doc, embedder):
-    s = replace(settings, verify_on_ingest=True, verify_sample=8)
-    reports = ingest_paths([str(doc)], s, embedder=embedder, llm=_llm(False))
-    doc_id = reports[0].doc_id
-    fid = conn.execute("SELECT id FROM pro_facts WHERE doc_id=%s", (doc_id,)).fetchone()[0]
+def _mock_judge(monkeypatch, entailed):
+    def fake_judge(llm, ontology, items, batch=8):
+        return {i: {"entailed": entailed, "corrected_predicate": None, "reason": "test"}
+                for i in range(len(items))}
+    monkeypatch.setattr("docgraph_pro.refine._judge", fake_judge)
+
+
+def _fact(conn, subject, object_, evidence, conf):
+    return conn.execute(
+        "INSERT INTO pro_facts(doc_id, subject, predicate, object, evidence, status, confidence) "
+        "VALUES ('d1',%s,'references',%s,%s,'candidate',%s) RETURNING id",
+        (subject, object_, evidence, conf),
+    ).fetchone()[0]
+
+
+def test_verify_guard_keeps_well_grounded_reject(conn, settings, monkeypatch):
+    from docgraph_pro import selfcorrect
+    from docgraph_pro.ontology import Ontology
+
+    conn.execute("INSERT INTO pro_documents(id, sha256, title) VALUES ('d1','s1','T')")
+    # subject+object fully anchored in evidence -> a judge reject is a false-negative
+    fid = _fact(conn, "committee", "proposal", EV, 0.9)
+    conn.commit()
+    _mock_judge(monkeypatch, False)
+    rate = selfcorrect.verify_facts(conn, "d1", None, Ontology(), settings)
+    assert rate == 1.0  # kept by the grounding guard
+    assert conn.execute(
+        "SELECT count(*) FROM pro_reviews WHERE fact_id=%s AND action='rejected'", (fid,)
+    ).fetchone()[0] == 0
+    assert any(f["verdict"] == "accepted" and "grounding guard" in (f["reason"] or "")
+               for f in db.feedback_list(conn))
+
+
+def test_verify_consensus_quarantines_weak_reject(conn, settings, monkeypatch):
+    from docgraph_pro import selfcorrect
+    from docgraph_pro.ontology import Ontology
+
+    conn.execute("INSERT INTO pro_documents(id, sha256, title) VALUES ('d1','s1','T')")
+    # weakly grounded (coverage 0.5 < guard 0.8): consensus confirms -> quarantine
+    fid = _fact(conn, "committee members", "proposal document", EV, 0.9)
+    conn.commit()
+    _mock_judge(monkeypatch, False)
+    rate = selfcorrect.verify_facts(conn, "d1", None, Ontology(), settings)
+    assert rate == 0.0
     rev = conn.execute(
         "SELECT action, reviewer FROM pro_reviews WHERE fact_id=%s ORDER BY id DESC LIMIT 1",
         (fid,),
     ).fetchone()
     assert rev == ("rejected", "auto-verify")
-    fb = db.feedback_list(conn)
-    assert any(f["source"] == "auto-verify" and f["verdict"] == "rejected" for f in fb)
-    m = [x for x in db.doc_metrics(conn, doc_id) if x["kind"] == "verify"][0]
-    assert m["verified_rate"] == 0.0
+    assert any(f["source"] == "auto-verify" and f["verdict"] == "rejected"
+               for f in db.feedback_list(conn))
+
+
+def test_verify_targets_low_confidence_first(conn, settings, monkeypatch):
+    from docgraph_pro import selfcorrect
+    from docgraph_pro.ontology import Ontology
+
+    conn.execute("INSERT INTO pro_documents(id, sha256, title) VALUES ('d1','s1','T')")
+    hi = _fact(conn, "committee", "proposal", EV, 0.9)
+    lo = _fact(conn, "committee", "attendance", EV, 0.3)
+    conn.commit()
+    _mock_judge(monkeypatch, True)
+    s = replace(settings, verify_sample=1)
+    selfcorrect.verify_facts(conn, "d1", None, Ontology(), s)
+    fb_facts = {f["fact_id"] for f in db.feedback_list(conn) if f["source"] == "auto-verify"}
+    assert lo in fb_facts and hi not in fb_facts  # only the least-confident judged
+
+
+def test_resolve_contradictions_by_confidence(conn, settings):
+    from docgraph_pro import selfcorrect
+
+    conn.execute("INSERT INTO pro_documents(id, sha256, title) VALUES ('d1','s1','T')")
+    hi = _fact(conn, "Staff", "25 days", EV, 0.9)
+    lo = _fact(conn, "Staff", "27 days", EV, 0.5)
+    conn.commit()
+    db.detect_contradictions(conn)
+    conn.commit()
+    resolved = selfcorrect.resolve_contradictions(conn)
+    assert len(resolved) == 1 and resolved[0]["kept"] == hi and resolved[0]["rejected"] == lo
+    assert conn.execute(
+        "SELECT count(*) FROM pro_reviews WHERE fact_id=%s AND action='rejected'", (lo,)
+    ).fetchone()[0] == 1
+    assert db.contradictions_list(conn, open_only=True) == []  # resolved
+
+
+def test_resolve_contradictions_ambiguous_stays_open(conn, settings):
+    from docgraph_pro import selfcorrect
+
+    conn.execute("INSERT INTO pro_documents(id, sha256, title) VALUES ('d1','s1','T')")
+    _fact(conn, "Staff", "25 days", EV, 0.7)
+    _fact(conn, "Staff", "27 days", EV, 0.7)  # equal confidence, no dates -> ambiguous
+    conn.commit()
+    db.detect_contradictions(conn)
+    conn.commit()
+    assert selfcorrect.resolve_contradictions(conn) == []
+    assert len(db.contradictions_list(conn, open_only=True)) == 1
 
 
 def test_verify_accepts_entailed(conn, settings, doc, embedder):
