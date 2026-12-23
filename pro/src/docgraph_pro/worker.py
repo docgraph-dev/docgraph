@@ -37,9 +37,29 @@ def run_worker(
     processed = failed = 0
     idle = 0
 
+    with db.connection(settings) as conn:
+        stored = db.stored_dim(conn)
+    if stored is not None:
+        dim = getattr(emb, "dim", 0) or len(emb.embed(["dimension probe"])[0])
+        if dim != stored:
+            raise SystemExit(
+                f"embedder produces {dim}-d vectors but the store uses {stored}-d. "
+                "Match DOCGRAPH_PRO_EMBED_PROVIDER to the store, or run "
+                f"'docgraph pro reindex --dim {dim}'."
+            )
+
     while True:
         with db.connection(settings) as conn:
             queue.heartbeat(conn, worker_id, settings.concurrency, model, processed, failed)
+            last_beat = [time.perf_counter()]
+
+            def note(stage, done, total):
+                # keep the fleet panel alive during long batches
+                if time.perf_counter() - last_beat[0] > 30:
+                    queue.heartbeat(conn, worker_id, settings.concurrency,
+                                    model, processed, failed)
+                    last_beat[0] = time.perf_counter()
+
             items = queue.claim_batch(conn, worker_id, batch)
             if not items:
                 idle += 1
@@ -48,7 +68,7 @@ def run_worker(
             else:
                 idle = 0
                 touched, n_done, n_fail = _run_batch(
-                    conn, items, settings, emb, llm, predicates, worker_id, log
+                    conn, items, settings, emb, llm, predicates, worker_id, log, note
                 )
                 processed += n_done
                 failed += n_fail
@@ -60,7 +80,7 @@ def run_worker(
     return {"worker_id": worker_id, "processed": processed, "failed": failed}
 
 
-def _run_batch(conn, items, settings, emb, llm, predicates, worker_id, log):
+def _run_batch(conn, items, settings, emb, llm, predicates, worker_id, log, note=None):
     """Process one claimed batch; returns ({job_id: EventEmitter}, done, failed)."""
     emitters: dict[str, EventEmitter] = {}
     doc_job: dict[str, str] = {}
@@ -76,8 +96,9 @@ def _run_batch(conn, items, settings, emb, llm, predicates, worker_id, log):
         if job:
             emitters[job].emit(stage, doc_id, path, **detail)
 
-    def note(stage, done, total):
-        pass
+    if note is None:
+        def note(stage, done, total):
+            pass
 
     pending = []
     started: dict[str, float] = {}
