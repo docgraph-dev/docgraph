@@ -595,6 +595,35 @@ def feedback(ctx: typer.Context, limit: int = typer.Option(50, "--limit"),
 
 
 @app.command()
+def learn(ctx: typer.Context, min_count: int = typer.Option(3, "--min-count"),
+          min_conf: float = typer.Option(0.8, "--min-conf"),
+          as_json: bool = typer.Option(False, "--json")):
+    """Mine the feedback store: promote learned predicate aliases + few-shot examples."""
+    from . import db, learning
+
+    with db.connection(_settings(ctx)) as conn:
+        summary = learning.learn(conn, min_count, min_conf)
+    if as_json:
+        print(jsonlib.dumps(summary, indent=2))
+        return
+    print(f"promoted {len(summary['aliases_promoted'])} learned alias(es), "
+          f"mined {summary['examples_mined']} few-shot example(s)")
+    for a in summary["aliases_promoted"]:
+        print(f"  {a['raw']} → {a['canonical']} (×{a['count']})")
+
+
+@app.command(name="export-training")
+def export_training(ctx: typer.Context, out: str = typer.Argument("training.jsonl"),
+                    min_conf: float = typer.Option(0.8, "--min-conf")):
+    """Export verified facts as instruction-tuning JSONL for LoRA fine-tuning."""
+    from . import db, learning
+
+    with db.connection(_settings(ctx)) as conn:
+        n = learning.export_training(conn, out, min_conf)
+    print(f"Wrote {n} training sample(s) to {out}")
+
+
+@app.command()
 def evaluate(
     ctx: typer.Context,
     live: bool = typer.Option(False, "--live", help="Real LLM extraction (uses DOCGRAPH_* config)"),

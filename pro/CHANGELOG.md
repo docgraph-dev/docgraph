@@ -102,5 +102,11 @@
   same subject+predicate with conflicting objects); correction feedback store
   (`pro_feedback`) capturing every human + judge verdict as labeled learning data.
   `pro contradictions` / `pro feedback` CLI; `/contradictions` / `/feedback` API.
+- Self-learning (Phase 2): `pro learn` mines the feedback store into learned
+  predicate aliases (`pro_learned_aliases`, applied during normalization so the
+  ontology learns phrasing drift) and a dynamic few-shot bank (`pro_examples`,
+  high-confidence verified facts injected into the extraction prompt by document
+  type). `pro export-training` emits verified pairs as instruction-tuning JSONL
+  for LoRA fine-tuning. Learning is explicit and auditable.
 - Tests: 9 pure unit + 14 Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.

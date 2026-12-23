@@ -73,8 +73,13 @@ class Ontology:
             entity_types=tuple(dict.fromkeys(types + DEFAULT_ENTITY_TYPES)),
         )
 
-    def normalize_predicate(self, raw: str) -> str:
+    def normalize_predicate(self, raw: str, learned: dict | None = None) -> str:
         p = re.sub(r"\s+", "_", raw.strip().lower())
+        if learned:
+            if raw.strip().lower() in learned:
+                return learned[raw.strip().lower()]
+            if p in learned:
+                return learned[p]
         if p in self.predicates:
             return p
         alias = ALIASES.get(raw.strip().lower()) or ALIASES.get(p)

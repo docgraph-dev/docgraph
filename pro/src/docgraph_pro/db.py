@@ -220,6 +220,23 @@ CREATE TABLE IF NOT EXISTS pro_contradictions (
     UNIQUE (fact_a, fact_b)
 );
 CREATE INDEX IF NOT EXISTS idx_contradictions_open ON pro_contradictions (resolved_at, detected_at DESC);
+
+CREATE TABLE IF NOT EXISTS pro_learned_aliases (
+    raw TEXT PRIMARY KEY,
+    canonical TEXT NOT NULL,
+    count INT NOT NULL DEFAULT 1,
+    promoted_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS pro_examples (
+    id BIGSERIAL PRIMARY KEY,
+    doc_type TEXT,
+    subject TEXT, predicate TEXT, object TEXT, evidence TEXT,
+    confidence REAL NOT NULL DEFAULT 0.9,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (subject, predicate, object, evidence)
+);
+CREATE INDEX IF NOT EXISTS idx_examples_type ON pro_examples (doc_type, confidence DESC);
 """
 
 # Effective status at known_at: latest review wins, else the fact's own status.
@@ -437,13 +454,20 @@ def migrate(conn: Connection, dim: int) -> None:
                 "Run 'docgraph pro reindex --dim N' to rebuild the vector index."
             )
     conn.execute(SCHEMA.replace("{dim}", str(dim)))
-    conn.execute(
-        "ALTER TABLE pro_reviews DROP CONSTRAINT IF EXISTS pro_reviews_action_check"
-    )
-    conn.execute(
-        "ALTER TABLE pro_reviews ADD CONSTRAINT pro_reviews_action_check "
-        "CHECK (action IN ('accepted', 'rejected'))"
-    )
+    # only rewrite the constraint when it differs — an unconditional ALTER takes
+    # an exclusive lock that blocks behind continuous review writes
+    cdef = conn.execute(
+        "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
+        "WHERE conname = 'pro_reviews_action_check'"
+    ).fetchone()
+    if not (cdef and "accepted" in cdef[0] and "rejected" in cdef[0]):
+        conn.execute(
+            "ALTER TABLE pro_reviews DROP CONSTRAINT IF EXISTS pro_reviews_action_check"
+        )
+        conn.execute(
+            "ALTER TABLE pro_reviews ADD CONSTRAINT pro_reviews_action_check "
+            "CHECK (action IN ('accepted', 'rejected'))"
+        )
     for col, ddl in (
         ("extraction_tier", "TEXT NOT NULL DEFAULT 'llm'"),
         ("tier1_score", "REAL"),
@@ -503,7 +527,8 @@ def truncate_all(conn: Connection) -> None:
         "TRUNCATE pro_fact_vectors, pro_reviews, pro_audit, pro_embeddings, "
         "pro_aliases, pro_facts, pro_entities, pro_documents, pro_settings, pro_events, "
         "pro_queue, pro_jobs, pro_workers, pro_doc_metrics, pro_stage_times, "
-        "pro_feedback, pro_contradictions RESTART IDENTITY CASCADE"
+        "pro_feedback, pro_contradictions, pro_learned_aliases, pro_examples "
+        "RESTART IDENTITY CASCADE"
     )
     conn.commit()
 

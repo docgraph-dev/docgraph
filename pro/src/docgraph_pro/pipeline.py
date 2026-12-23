@@ -26,7 +26,7 @@ from . import cascade, chunking, confidence, db, evidence, resolve, tiered
 from .config import Settings
 from .embeddings import Embedder, embed_cached, get_embedder, text_sha
 from .events import EventEmitter
-from .ontology import SYSTEM_PROMPT, Ontology
+from .ontology import Ontology
 
 SUFFIXES = {".md", ".txt", ".pdf", ".docx", ".html", ".htm", ".eml", ".pptx", ".xlsx"}
 
@@ -131,20 +131,23 @@ def _retry_llm(llm, text, schema, system):
         return llm(text, schema, system)
 
 
-def _extract_chunk(llm, ch: str, doc_type: str, ontology: Ontology):
+def _extract_chunk(llm, ch: str, doc_type: str, ontology: Ontology,
+                   learned: dict | None = None, examples: list | None = None):
     """Returns (extraction, proposed_count) — proposed is pre-gate, for metrics."""
+    from .learning import build_prompt
+
     x = _retry_llm(
         llm,
         ch,
         ontology.chunk_schema(),
-        SYSTEM_PROMPT.format(doc_type=doc_type),
+        build_prompt(doc_type, examples),
     )
     nprop = len(x.relations)
     nch = evidence.norm(ch)
     kept = []
     for r in x.relations:
         if evidence.passes_gate(r.subject, r.object, r.evidence, nch):
-            r.predicate = ontology.normalize_predicate(r.predicate)
+            r.predicate = ontology.normalize_predicate(r.predicate, learned)
             kept.append(r)
     x.relations = kept
     return x, nprop
@@ -273,6 +276,15 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
     events to the right run/job."""
     reports: list[IngestReport] = []
     path_by_doc = {d: str(p) for p, _, _, d in pending}
+    from . import learning
+
+    learned = learning.learned_alias_map(conn)
+    _ex_cache: dict[str, list] = {}
+
+    def examples_for(doc_type: str) -> list:
+        if doc_type not in _ex_cache:
+            _ex_cache[doc_type] = learning.few_shot_examples(conn, doc_type)
+        return _ex_cache[doc_type]
 
     with ThreadPoolExecutor(max_workers=settings.concurrency) as pool:
         note("metadata", 0, len(pending))
@@ -359,7 +371,8 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
         note("extract", 0, len(tasks))
         extract_t0 = time.perf_counter()
         chunk_futs = [
-            pool.submit(_extract_chunk, llm, ch, metas[d].doc_type, ontology) for d, ch in tasks
+            pool.submit(_extract_chunk, llm, ch, metas[d].doc_type, ontology,
+                        learned, examples_for(metas[d].doc_type)) for d, ch in tasks
         ]
         for idx, (d, _) in enumerate(tasks, 1):
             emit("extract", d, path_by_doc[d], chunk=idx,
@@ -408,7 +421,8 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
             if big_tasks:
                 note("big_extract", 0, len(big_tasks))
                 big_futs = [
-                    pool.submit(_extract_chunk, big_llm, ch, metas[d].doc_type, ontology)
+                    pool.submit(_extract_chunk, big_llm, ch, metas[d].doc_type, ontology,
+                                learned, examples_for(metas[d].doc_type))
                     for d, ch in big_tasks
                 ]
                 big_results: dict[str, list] = {d: [] for d in big_meta}

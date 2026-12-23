@@ -167,6 +167,13 @@ def refine_document(
                     cp = ont.normalize_predicate(v["corrected_predicate"])
                     if cp != e["predicate"]:
                         e["corrected_predicate"] = cp
+                db.record_feedback(
+                    conn, doc_id, None, "judge", e["subject"], e["predicate"],
+                    e["object"], e["evidence"],
+                    "accepted" if v["entailed"] else "rejected",
+                    corrected_predicate=e.get("corrected_predicate"),
+                    reason=v.get("reason", ""),
+                )
         if emit:
             emit("refine_method", doc_id, path, method="verify",
                  judged=judged, entailed=entailed_count)
