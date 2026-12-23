@@ -146,13 +146,93 @@
   .graph-tip { position: absolute; pointer-events: none; background: var(--panel);
                border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px;
                font-size: 11px; box-shadow: 0 2px 8px rgba(15,23,42,.12); max-width: 260px; z-index: 5; }
+
+  /* ---- professional app shell: sidebar + themed pages ---- */
+  :root { --side: #0f172a; --side2: #1e293b; --sideink: #cbd5e1; --sideact: #3b82f6; }
+  body { background: #f1f5f9; }
+  #sidebar { position: fixed; top: 0; left: 0; bottom: 0; width: 232px; background: var(--side);
+             color: var(--sideink); display: flex; flex-direction: column; z-index: 20;
+             border-right: 1px solid #0b1220; }
+  #sidebar .brand { padding: 18px 20px 16px; border-bottom: 1px solid var(--side2); }
+  #sidebar .brand .logo { display: flex; align-items: center; gap: 10px; }
+  #sidebar .brand .mark { width: 30px; height: 30px; border-radius: 8px; flex: 0 0 auto;
+             background: linear-gradient(135deg, #3b82f6, #1e40af); display: grid; place-items: center;
+             color: #fff; font-weight: 700; font-size: 15px; }
+  #sidebar .brand b { color: #f8fafc; font-size: 15px; font-weight: 650; display: block; }
+  #sidebar .brand small { color: #64748b; font-size: 11px; }
+  #sidebar nav { padding: 12px 12px; display: flex; flex-direction: column; gap: 3px; flex: 1; }
+  #sidebar .navlbl { font-size: 10px; text-transform: uppercase; letter-spacing: .08em;
+             color: #475569; padding: 12px 10px 5px; font-weight: 600; }
+  #sidebar a.nav { display: flex; align-items: center; gap: 11px; padding: 9px 11px;
+             border-radius: 8px; color: var(--sideink); text-decoration: none; font-size: 13px;
+             font-weight: 500; cursor: pointer; transition: background .12s, color .12s; }
+  #sidebar a.nav svg { width: 17px; height: 17px; flex: 0 0 auto; opacity: .85; }
+  #sidebar a.nav:hover { background: var(--side2); color: #f1f5f9; }
+  #sidebar a.nav.active { background: var(--sideact); color: #fff; }
+  #sidebar a.nav.active svg { opacity: 1; }
+  #sidebar .sidefoot { padding: 14px 18px; border-top: 1px solid var(--side2);
+             font-size: 11px; color: #64748b; }
+  #content { margin-left: 232px; min-height: 100vh; }
+  header { position: sticky; top: 0; z-index: 15; box-shadow: 0 1px 3px rgba(15,23,42,.05); }
+  main { padding: 20px 24px 60px; max-width: 1400px; }
+  .page-head { margin: 4px 0 18px; }
+  .page-head h2 { font-size: 20px; margin: 0 0 3px; font-weight: 650; color: var(--ink); }
+  .page-head p { margin: 0; color: var(--ink2); font-size: 13px; }
+  .tablewrap { box-shadow: 0 1px 2px rgba(15,23,42,.04); }
+  .page { animation: fadein .18s ease; }
+  @keyframes fadein { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+  /* upload page */
+  .up-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 900px) { .up-grid { grid-template-columns: 1fr; } }
+  .up-card { padding: 18px; }
+  .up-card h3 { margin: 0 0 4px; font-size: 14px; font-weight: 650; }
+  .up-card p.hint { margin: 0 0 14px; color: var(--ink2); font-size: 12px; }
+  .field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 12px; }
+  .field label { font-size: 12px; font-weight: 600; color: var(--ink2); }
+  .field input[type=text], .field input[type=search] { padding: 8px 11px; border: 1px solid var(--line);
+             border-radius: 7px; font: inherit; background: var(--bg); }
+  .drop { border: 2px dashed var(--line); border-radius: 10px; padding: 26px 16px; text-align: center;
+             color: var(--ink2); font-size: 13px; cursor: pointer; transition: border-color .12s, background .12s; }
+  .drop:hover, .drop.over { border-color: var(--run); background: #eff6ff; color: var(--run); }
+  .btn-primary { background: var(--run); color: #fff; border: none; border-radius: 7px;
+             padding: 9px 18px; font: inherit; font-weight: 600; cursor: pointer; }
+  .btn-primary:hover { background: #1e40af; }
+  .btn-primary:disabled { opacity: .55; cursor: wait; }
+  .up-result { margin-top: 14px; font-size: 13px; padding: 11px 14px; border-radius: 8px;
+             background: #f0fdf4; border: 1px solid var(--ok); color: var(--ok); }
+  .up-result.err { background: #fff1f2; border-color: var(--bad); color: var(--bad); }
+  .checks { display: flex; gap: 18px; margin-bottom: 14px; font-size: 13px; color: var(--ink2); }
+  .checks label { display: flex; gap: 6px; align-items: center; cursor: pointer; }
+  @media (max-width: 900px) {
+    #sidebar { width: 64px; }
+    #sidebar .brand b, #sidebar .brand small, #sidebar a.nav span, #sidebar .navlbl, #sidebar .sidefoot { display: none; }
+    #sidebar a.nav { justify-content: center; }
+    #content { margin-left: 64px; }
+  }
 </style>
 </head>
 <body>
+<nav id="sidebar" aria-label="Primary">
+  <div class="brand">
+    <div class="logo"><span class="mark">D</span><span><b>DocGraph Pro</b><small>Knowledge Graph Platform</small></span></div>
+  </div>
+  <nav>
+    <div class="navlbl">Monitor</div>
+    <a class="nav active" data-nav="overview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg><span>Overview</span></a>
+    <a class="nav" data-nav="graph"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="5" cy="6" r="2.5"/><circle cx="19" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M7 7.5l3.5 8M17 7.5l-3.5 8M7.5 6h9"/></svg><span>Knowledge Graph</span></a>
+    <div class="navlbl">Intelligence</div>
+    <a class="nav" data-nav="accuracy"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="M7 14l4-4 3 3 5-6"/></svg><span>Accuracy &amp; Learning</span></a>
+    <a class="nav" data-nav="review"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3 8-8"/><path d="M21 12v7a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2h11"/></svg><span>Review &amp; Governance</span></a>
+    <div class="navlbl">Ingest</div>
+    <a class="nav" data-nav="upload"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a2 2 0 002 2h12a2 2 0 002-2v-3"/></svg><span>Upload Documents</span></a>
+  </nav>
+  <div class="sidefoot">Evidence-backed bitemporal knowledge graphs</div>
+</nav>
+<div id="content">
 <header>
   <div>
-    <h1>DocGraph Pro · Ingestion Monitor</h1>
-    <div class="sub">Live view of every ingestion run — shared across the team</div>
+    <h1 id="topbar-title">Overview</h1>
+    <div class="sub" id="topbar-sub">Live view of every ingestion run — shared across the team</div>
   </div>
   <span id="conn"><span class="dot recon"></span>connecting…</span>
   <div class="chips">
@@ -161,7 +241,7 @@
   </div>
 </header>
 
-<div class="kpis">
+<div class="kpis" data-page="overview">
   <div class="kpi">
     <label class="sr" for="runsel">Ingestion run</label>
     <select id="runsel"></select>
@@ -176,7 +256,7 @@
   <div class="kpi"><b id="k-time">0.0s</b>run time</div>
 </div>
 
-<div class="kpis" id="fleet" style="border-top:none">
+<div class="kpis" id="fleet" data-page="overview" style="border-top:none">
   <div class="kpi run"><b id="f-queued">0</b>queued</div>
   <div class="kpi"><b id="f-claimed">0</b>in flight</div>
   <div class="kpi ok"><b id="f-rate">0</b>docs/min</div>
@@ -188,7 +268,9 @@
 <div id="banner"></div>
 
 <main>
-  <div class="tablewrap">
+  <div class="page-head"><h2 id="page-title">Overview</h2><p id="page-desc">Live ingestion monitoring — pipelines, documents, throughput and the worker fleet.</p></div>
+
+  <div class="tablewrap" data-page="overview">
     <table>
       <caption>Pipelines — grouped runs · click a pipeline to drill into its documents &amp; stages</caption>
       <thead><tr>
@@ -201,7 +283,7 @@
     <div class="empty" id="pipeline-empty" hidden>No pipelines yet.</div>
   </div>
 
-  <div class="tablewrap" style="margin-top:16px">
+  <div class="tablewrap" data-page="overview" style="margin-top:16px">
     <div class="controls">
       <input id="doc-search" type="search" placeholder="filter documents…" aria-label="filter documents">
       <select id="doc-status" aria-label="status filter">
@@ -232,7 +314,7 @@
       — it will appear here live.
     </div>
   </div>
-  <div class="legend" aria-hidden="true">
+  <div class="legend" data-page="overview" aria-hidden="true">
     <span><i style="background:var(--s1)"></i>parse</span>
     <span><i style="background:var(--s2)"></i>metadata (LLM)</span>
     <span><i style="background:var(--s3)"></i>extract (LLM)</span>
@@ -241,7 +323,7 @@
     <span style="margin-left:auto">timeline widths = share of document wall time</span>
   </div>
 
-  <div class="tablewrap" style="margin-top:16px">
+  <div class="tablewrap page" data-page="graph" style="margin-top:16px">
     <div class="controls">
       <span class="stage" style="font-weight:600">Knowledge graph</span>
       <input id="graph-search" type="search" placeholder="entity to explore (empty = top entities)…" aria-label="graph entity">
@@ -268,7 +350,7 @@
     <div class="empty" id="graph-empty">Load the graph to explore entities and relationships.</div>
   </div>
 
-  <div class="tablewrap" style="margin-top:16px">
+  <div class="tablewrap page" data-page="accuracy" style="margin-top:16px">
     <table>
       <caption>Re-processed for accuracy — grouped · click a group to drill into before → after</caption>
       <thead><tr>
@@ -280,7 +362,7 @@
     <div class="empty" id="reproc-empty">No documents re-processed yet.</div>
   </div>
 
-  <div class="tablewrap" style="margin-top:12px">
+  <div class="tablewrap page" data-page="accuracy" style="margin-top:12px">
     <table>
       <caption id="reproc-cap">Re-processed documents — detail</caption>
       <thead><tr>
@@ -291,7 +373,7 @@
     </table>
   </div>
 
-  <div class="perf-grid">
+  <div class="perf-grid page" data-page="overview">
     <div class="tablewrap perf-card">
       <div class="perf-title">Throughput — documents/min (last 60 min)</div>
       <div id="spark"></div>
@@ -302,7 +384,7 @@
     </div>
   </div>
 
-  <div class="tablewrap" style="margin-top:16px">
+  <div class="tablewrap page" data-page="review" style="margin-top:16px">
     <table>
       <caption>Dead-letter — failed documents needing attention (click retry to re-queue)</caption>
       <thead><tr><th>Document</th><th>Attempts</th><th>Error</th><th>When</th><th>Action</th></tr></thead>
@@ -311,7 +393,7 @@
     <div class="empty" id="dead-empty">No dead-letter items. 🎉</div>
   </div>
 
-  <div class="tablewrap" style="margin-top:16px">
+  <div class="tablewrap page" data-page="review" style="margin-top:16px">
     <table>
       <caption>Alias review queue — borderline entity matches awaiting a decision</caption>
       <thead><tr><th>Alias</th><th>Candidate entity</th><th>Seen</th><th>Action</th></tr></thead>
@@ -320,7 +402,7 @@
     <div class="empty" id="alias-empty">No pending alias reviews.</div>
   </div>
 
-  <div class="perf-grid" style="margin-top:16px">
+  <div class="perf-grid page" data-page="accuracy" style="margin-top:16px">
     <div class="tablewrap perf-card">
       <div class="perf-title">Champion configuration — promoted best</div>
       <div id="champion-card"><div class="stage">no champion yet</div></div>
@@ -331,7 +413,7 @@
     </div>
   </div>
 
-  <div class="tablewrap" style="margin-top:16px">
+  <div class="tablewrap page" data-page="accuracy" style="margin-top:16px">
     <div class="perf-title" style="padding:10px 14px 0">Evaluation history — relaxed vs strict F1 over time</div>
     <div id="eval-chart" style="padding:6px 14px"></div>
     <table>
@@ -343,7 +425,7 @@
     <div class="empty" id="eval-empty">No evaluations yet — run <code>docgraph pro evaluate --live</code>.</div>
   </div>
 
-  <div class="tablewrap" style="margin-top:16px">
+  <div class="tablewrap page" data-page="accuracy" style="margin-top:16px">
     <div class="controls">
       <span class="stage" style="font-weight:600">Cost-aware tier routing — best accuracy-per-cost per document type</span>
       <span class="pager"><button id="routing-learn" class="act run">Learn routing</button></span>
@@ -356,15 +438,62 @@
     <div id="ml-routing" style="padding:8px 14px"></div>
   </div>
 
-  <div class="tablewrap" style="margin-top:16px">
+  <div class="tablewrap page" data-page="review" style="margin-top:16px">
+    <div class="controls">
+      <span class="stage" style="font-weight:600">Active-learning review queue</span>
+      <select id="rq-strategy" aria-label="sampling strategy">
+        <option value="confidence">lowest confidence</option>
+        <option value="uncertainty">uncertainty (near boundary)</option>
+        <option value="committee">committee (disagreement)</option>
+        <option value="impact">impact (central entities)</option>
+      </select>
+    </div>
     <table>
-      <caption>Active-learning review queue — lowest-confidence facts most worth human review</caption>
+      <caption>Facts most worth human review — accept or reject to teach the system</caption>
       <thead><tr><th>Fact</th><th>Confidence</th><th>Evidence</th><th>Document</th><th>Action</th></tr></thead>
       <tbody id="rq-rows"></tbody>
     </table>
     <div class="empty" id="rq-empty">No facts queued for review.</div>
   </div>
+
+  <div class="page" data-page="upload" style="margin-top:16px">
+    <div class="up-grid">
+      <div class="tablewrap up-card">
+        <h3>Upload a folder from this computer</h3>
+        <p class="hint">Pick a folder of documents (PDF, Word, PowerPoint, Excel, Markdown, HTML, text). Files upload to the server and join the ingestion queue.</p>
+        <div class="drop" id="drop">Click to choose a folder, or drag &amp; drop files here</div>
+        <input type="file" id="file-input" webkitdirectory multiple hidden>
+        <div class="checks" style="margin-top:14px">
+          <label><input type="checkbox" id="up-force"> re-ingest unchanged files</label>
+        </div>
+        <button class="btn-primary" id="up-btn" disabled>Upload &amp; enqueue</button>
+        <div id="up-result"></div>
+      </div>
+      <div class="tablewrap up-card">
+        <h3>Enqueue a server / shared folder</h3>
+        <p class="hint">Point to a folder already on the server or shared filesystem. All documents in it are queued recursively for the worker fleet.</p>
+        <div class="field"><label for="folder-path">Folder path</label>
+          <input type="text" id="folder-path" placeholder="/data/corpus/medical  or  benchmarks/corpus/medical"></div>
+        <div class="field"><label for="folder-label">Job label (optional)</label>
+          <input type="text" id="folder-label" placeholder="e.g. medical batch 2026-12"></div>
+        <div class="checks">
+          <label><input type="checkbox" id="folder-recursive" checked> recursive</label>
+          <label><input type="checkbox" id="folder-force"> force re-ingest</label>
+        </div>
+        <button class="btn-primary" id="folder-btn">Enqueue folder</button>
+        <div id="folder-result"></div>
+      </div>
+    </div>
+    <div class="tablewrap" style="margin-top:16px">
+      <table>
+        <caption>Queue status</caption>
+        <thead><tr><th>Queued</th><th>In flight</th><th>Done</th><th>Dead-letter</th><th>Workers</th></tr></thead>
+        <tbody><tr><td id="u-queued">—</td><td id="u-claimed">—</td><td id="u-done">—</td><td id="u-dead">—</td><td id="u-workers">—</td></tr></tbody>
+      </table>
+    </div>
+  </div>
 </main>
+</div>
 
 <aside id="drawer" aria-label="Document detail">
   <div class="head"><h2 id="d-title">Document</h2><button id="close">Close ✕</button></div>
@@ -1312,9 +1441,10 @@ function renderReviewQueue(rows) {
 
 async function pollImprove() {
   try {
+    const rqStrategy = ($("rq-strategy") && $("rq-strategy").value) || "confidence";
     const [ch, dr, ev, ro, rq] = await Promise.all([
       fetch("/champion"), fetch("/drift?audit=false"), fetch("/evaluations"),
-      fetch("/routing"), fetch("/review-queue?limit=25"),
+      fetch("/routing"), fetch("/review-queue?limit=25&strategy=" + rqStrategy),
     ]);
     if (ch.ok) renderChampion(await ch.json());
     if (dr.ok) renderDrift(await dr.json());
@@ -1511,6 +1641,103 @@ function exploreGraph(entity) {
   document.getElementById("graph-wrap").scrollIntoView({ behavior: "smooth", block: "center" });
 }
 
+// ---- themed page navigation ----
+const PAGES = {
+  overview: ["Overview", "Live ingestion monitoring — pipelines, documents, throughput and the worker fleet."],
+  graph: ["Knowledge Graph", "Explore entities and relationships — search, expand neighborhoods, drag and zoom."],
+  accuracy: ["Accuracy & Learning", "Champion promotion, evaluation history, drift, routing and re-processing."],
+  review: ["Review & Governance", "Active-learning review queue, alias decisions and dead-letter recovery."],
+  upload: ["Upload Documents", "Point to a folder or upload files to enqueue documents for ingestion."],
+};
+function showPage(name) {
+  document.querySelectorAll("[data-page]").forEach((el) => {
+    el.style.display = el.dataset.page === name ? "" : "none";
+  });
+  document.querySelectorAll("#sidebar a.nav").forEach((a) => {
+    a.classList.toggle("active", a.dataset.nav === name);
+  });
+  const [t, d] = PAGES[name] || PAGES.overview;
+  $("page-title").textContent = t;
+  $("page-desc").textContent = d;
+  $("topbar-title").textContent = t;
+  $("topbar-sub").textContent = d;
+  if (name === "graph" && !gNodes.length) loadGraph(null);
+  if (name === "upload") pollUploadQueue();
+}
+document.querySelectorAll("#sidebar a.nav").forEach((a) => {
+  a.addEventListener("click", () => showPage(a.dataset.nav));
+});
+
+// ---- folder upload (browser files + server path) ----
+let upFiles = [];
+const fileInput = $("file-input"), drop = $("drop");
+const DOC_EXT = /\.(pdf|docx?|pptx?|xlsx?|md|markdown|html?|txt|csv)$/i;
+function setUpFiles(files) {
+  upFiles = files.filter((f) => DOC_EXT.test(f.name));
+  drop.textContent = upFiles.length
+    ? upFiles.length + " document(s) selected — ready to upload"
+    : "Click to choose a folder, or drag & drop files here";
+  $("up-btn").disabled = !upFiles.length;
+}
+drop.addEventListener("click", () => fileInput.click());
+fileInput.addEventListener("change", () => setUpFiles([...fileInput.files]));
+drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
+drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+drop.addEventListener("drop", (e) => {
+  e.preventDefault(); drop.classList.remove("over"); setUpFiles([...e.dataTransfer.files]);
+});
+$("up-btn").addEventListener("click", async () => {
+  const btn = $("up-btn"), res = $("up-result");
+  btn.disabled = true; btn.textContent = "Uploading…";
+  const fd = new FormData(); const rels = [];
+  for (const f of upFiles) { fd.append("files", f); rels.push(f.webkitRelativePath || f.name); }
+  fd.append("relpaths", JSON.stringify(rels));
+  fd.append("label", "browser upload");
+  fd.append("force", $("up-force").checked ? "true" : "false");
+  try {
+    const r = await fetch("/upload", { method: "POST", body: fd });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.detail || "upload failed");
+    res.className = "up-result";
+    res.textContent = `Saved ${j.saved} file(s); enqueued ${j.enqueued} ` +
+      `(${j.duplicates} duplicates, ${j.already_ingested} already ingested). Job ${j.job_id}.`;
+    pollUploadQueue();
+  } catch (e) { res.className = "up-result err"; res.textContent = "Upload failed: " + e.message; }
+  btn.disabled = false; btn.textContent = "Upload & enqueue";
+});
+$("folder-btn").addEventListener("click", async () => {
+  const path = $("folder-path").value.trim(), res = $("folder-result");
+  if (!path) { res.className = "up-result err"; res.textContent = "Enter a folder path."; return; }
+  const btn = $("folder-btn"); btn.disabled = true; btn.textContent = "Enqueuing…";
+  try {
+    const label = $("folder-label").value.trim() || "folder upload";
+    const r = await fetch("/enqueue?label=" + encodeURIComponent(label), {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ paths: [path], recursive: $("folder-recursive").checked,
+                             force: $("folder-force").checked }),
+    });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.detail || "enqueue failed");
+    res.className = "up-result";
+    res.textContent = `Scanned ${j.scanned}; enqueued ${j.enqueued} ` +
+      `(${j.duplicates} duplicates, ${j.already_ingested} already ingested). Job ${j.job_id}.`;
+    pollUploadQueue();
+  } catch (e) { res.className = "up-result err"; res.textContent = "Enqueue failed: " + e.message; }
+  btn.disabled = false; btn.textContent = "Enqueue folder";
+});
+async function pollUploadQueue() {
+  try {
+    const r = await fetch("/queue/stats"); if (!r.ok) return;
+    const s = await r.json(); const q = s.queue || {};
+    $("u-queued").textContent = q.queued || 0;
+    $("u-claimed").textContent = q.claimed || 0;
+    $("u-done").textContent = q.done || 0;
+    $("u-dead").textContent = q.dead || 0;
+    $("u-workers").textContent = (s.workers || []).length;
+  } catch (_) { /* best-effort */ }
+}
+$("rq-strategy").addEventListener("change", () => pollImprove());
+
 $("doc-search").addEventListener("input", (e) => { docFilter = e.target.value; docPage = 0; renderRows(); });
 $("doc-status").addEventListener("change", (e) => { docStatus = e.target.value; docPage = 0; renderRows(); });
 $("doc-sort").addEventListener("change", (e) => { docSort = e.target.value; renderRows(); });
@@ -1541,7 +1768,7 @@ $("doc-next").addEventListener("click", () => { docPage++; renderRows(); });
   setInterval(pollAliases, 8000);
   pollImprove();
   setInterval(pollImprove, 8000);
-  loadGraph(null);
+  showPage("overview");
 })();
 </script>
 </body>

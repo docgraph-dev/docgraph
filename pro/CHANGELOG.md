@@ -217,5 +217,17 @@
   `min_confidence` (default 0.7) and weights derived confidence by the weakest source
   × a per-rule reliability weight, so noisy extractions no longer propagate.
   New `GET /calibration/model`.
+- Professional dashboard redesign: a fixed left **sidebar** with themed pages —
+  **Overview** (pipelines, documents, throughput, fleet), **Knowledge Graph** (the
+  interactive viewer), **Accuracy & Learning** (champion/drift, evaluation history,
+  routing, re-processing), **Review & Governance** (active-learning queue with a
+  strategy selector, alias review, dead-letter), and **Upload Documents**. Refined
+  app shell (sticky top bar, page headers, card shadows, responsive collapse).
+- Folder upload from the dashboard: **browser folder picker** (drag-and-drop or
+  choose a folder) uploads files via `POST /upload` (multipart, preserves relative
+  paths, path-traversal guarded) into a shared `uploads` volume, then enqueues them;
+  and a **server/shared folder path** input enqueues recursively via `/enqueue`.
+  New `uploads_dir` setting (`DOCGRAPH_PRO_UPLOAD_DIR`); compose mounts a shared
+  `uploads` volume in the dashboard and workers so uploaded files are processable.
 - Tests: 9 pure unit + Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.

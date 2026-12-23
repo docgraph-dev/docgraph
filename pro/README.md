@@ -402,7 +402,19 @@ Workers also read the core endpoint vars: `DOCGRAPH_BASE_URL`, `DOCGRAPH_MODEL`,
 
 Every ingestion — CLI, API, or scheduled job — writes stage events to the
 `pro_events` log; the dashboard tails them over Server-Sent Events, so everyone
-watches the same live view:
+watches the same live view.
+
+The dashboard is a **professional multi-page app** with a left sidebar organizing themed
+pages: **Overview** (live monitoring), **Knowledge Graph** (interactive viewer),
+**Accuracy & Learning** (champion / drift / evaluations / routing / re-processing),
+**Review & Governance** (active-learning queue, aliases, dead-letter), and **Upload
+Documents**.
+
+**Folder upload** — point to documents to ingest, two ways:
+- **Browser upload**: choose or drag-and-drop a folder of documents; files upload via
+  `POST /upload` to a shared `uploads` volume and join the queue.
+- **Server / shared folder**: type a folder path already on the server; it is enqueued
+  recursively via `/enqueue`. Both show queued / duplicate / already-ingested counts.
 
 - **Models in use**: extraction LLM + endpoint, embedding model + provider.
 - **Per document, live**: current stage (parse → metadata → extract → resolve/write

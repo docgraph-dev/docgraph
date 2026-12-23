@@ -71,8 +71,10 @@ services:
     environment:
       DOCGRAPH_PRO_DSN: postgresql://docgraph:docgraph@db:5432/docgraph
       DOCGRAPH_PRO_EMBED_PROVIDER: local
+      DOCGRAPH_PRO_UPLOAD_DIR: /data/uploads
     volumes:
       - hf_cache:/root/.cache/huggingface
+      - uploads:/data/uploads
     depends_on:
       db:
         condition: service_healthy
@@ -95,9 +97,11 @@ services:
       DOCGRAPH_PRO_CONCURRENCY: "4"
       DOCGRAPH_PRO_LLM_TIMEOUT: "300"
       DOCGRAPH_PRO_PATH_MAP: benchmarks/corpus=/data/corpus
+      DOCGRAPH_PRO_UPLOAD_DIR: /data/uploads
     volumes:
       - ../benchmarks/corpus:/data/corpus:ro
       - hf_cache:/root/.cache/huggingface
+      - uploads:/data/uploads
     depends_on:
       db:
         condition: service_healthy
@@ -109,3 +113,4 @@ volumes:
   docgraph_pro_pg:
   hf_cache:
   vllm_cache:
+  uploads:

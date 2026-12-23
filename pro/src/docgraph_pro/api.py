@@ -9,7 +9,7 @@ import json
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 from sse_starlette.sse import EventSourceResponse
@@ -233,6 +233,35 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             body.paths, app.state.settings, recursive=body.recursive,
             force=body.force, label=label, priority=priority,
         )
+
+    @app.post("/upload")
+    async def upload(files: list[UploadFile] = File(...),
+                     relpaths: str = Form("[]"), label: str = Form(""),
+                     force: bool = Form(False)):
+        """Browser folder upload: save files under the uploads dir (preserving
+        relative paths), then enqueue them for the worker fleet."""
+        from . import queue
+
+        settings = app.state.settings
+        updir = Path(settings.uploads_dir).resolve()
+        updir.mkdir(parents=True, exist_ok=True)
+        try:
+            rels = json.loads(relpaths) if relpaths else []
+        except json.JSONDecodeError:
+            rels = []
+        saved = []
+        for i, uf in enumerate(files):
+            rel = rels[i] if i < len(rels) and rels[i] else (uf.filename or f"file_{i}")
+            rel = str(rel).replace("\\", "/").lstrip("/")
+            dest = (updir / rel).resolve()
+            if not str(dest).startswith(str(updir)):
+                raise HTTPException(400, "invalid upload path")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(await uf.read())
+            saved.append(str(dest))
+        result = queue.enqueue(saved, settings, recursive=False, force=force,
+                               label=label or "browser upload")
+        return {"saved": len(saved), **result}
 
     @app.get("/runs/{run_id}/events")
     def run_ev(run_id: str):

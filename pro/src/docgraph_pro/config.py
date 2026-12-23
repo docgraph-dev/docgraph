@@ -19,6 +19,7 @@ class Settings:
     rrf_k: int = 60
     llm_timeout: int = 240
     path_map: str = ""
+    uploads_dir: str = "uploads"
     tiered: bool = True
     tier_threshold: float = 0.7
     cascade: bool = True
@@ -46,6 +47,7 @@ class Settings:
             pool_max=int(os.getenv("DOCGRAPH_PRO_POOL_MAX", "16")),
             llm_timeout=int(os.getenv("DOCGRAPH_PRO_LLM_TIMEOUT", "240")),
             path_map=os.getenv("DOCGRAPH_PRO_PATH_MAP", ""),
+            uploads_dir=os.getenv("DOCGRAPH_PRO_UPLOAD_DIR", "uploads"),
             tiered=os.getenv("DOCGRAPH_PRO_TIERED", "1") not in ("0", "false", "no"),
             tier_threshold=float(os.getenv("DOCGRAPH_PRO_TIER_THRESHOLD", "0.7")),
             cascade=os.getenv("DOCGRAPH_PRO_CASCADE", "1") not in ("0", "false", "no"),
