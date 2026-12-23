@@ -201,5 +201,21 @@
   hop selector (1–3). New `analytics.graph_view` + `GET /graph/view` (ego subgraph or
   top-N by degree). The document drawer gains an "Explore in graph" button that
   centers the viewer on the document's entities.
+- Smarter, autonomous learning: **learn from negatives** — rejected extractions
+  (with reasons, hard/low-confidence first) are mined into `pro_negative_examples`
+  and injected into the extraction prompt as contrastive "do NOT extract" examples.
+  **Feature-based confidence calibration** — a logistic-regression model
+  (`pro_calibration_model`) trained on feedback verdicts over evidence coverage,
+  predicate-known, confidence, and corroboration features; applied at read time
+  (fact rows stay immutable). **Active-learning sampling** — `review_queue` gains
+  `uncertainty` (nearest the decision boundary) and `committee` (verdicts disagree)
+  strategies alongside confidence/impact. **Autonomous improvement loop** —
+  `improve_cycle` re-mines feedback + re-learns routing + checks drift (drift-triggered
+  re-learning); `pro improve-cycle` / `pro auto-improve --interval` and
+  `POST /improve/cycle`; `pro evaluate --auto-promote` promotes a beating challenger
+  automatically. **Reliable reasoning** — `infer_relations` filters source facts by
+  `min_confidence` (default 0.7) and weights derived confidence by the weakest source
+  × a per-rule reliability weight, so noisy extractions no longer propagate.
+  New `GET /calibration/model`.
 - Tests: 9 pure unit + Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.

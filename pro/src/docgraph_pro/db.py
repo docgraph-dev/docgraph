@@ -313,6 +313,28 @@ CREATE TABLE IF NOT EXISTS pro_inferred (
     recorded_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (subject, predicate, object)
 );
+
+CREATE TABLE IF NOT EXISTS pro_negative_examples (
+    id BIGSERIAL PRIMARY KEY,
+    doc_type TEXT,
+    subject TEXT NOT NULL,
+    predicate TEXT NOT NULL,
+    object TEXT NOT NULL,
+    evidence TEXT NOT NULL,
+    reason TEXT,
+    recorded_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (subject, predicate, object, evidence)
+);
+
+CREATE TABLE IF NOT EXISTS pro_calibration_model (
+    id BIGSERIAL PRIMARY KEY,
+    weights JSONB NOT NULL,
+    bias REAL NOT NULL DEFAULT 0,
+    feature_names JSONB NOT NULL,
+    n INT NOT NULL DEFAULT 0,
+    accuracy REAL,
+    trained_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 """
 
 # Effective status at known_at: latest review wins, else the fact's own status.
@@ -613,7 +635,8 @@ def truncate_all(conn: Connection) -> None:
         "pro_queue, pro_jobs, pro_workers, pro_doc_metrics, pro_stage_times, "
         "pro_feedback, pro_contradictions, pro_learned_aliases, pro_examples, "
         "pro_evaluations, pro_champions, pro_routing, pro_ml_routing, "
-        "pro_conf_calibration, pro_corroboration, pro_inferred RESTART IDENTITY CASCADE"
+        "pro_conf_calibration, pro_corroboration, pro_inferred, "
+        "pro_negative_examples, pro_calibration_model RESTART IDENTITY CASCADE"
     )
     conn.commit()
     from . import analytics  # lazy: analytics imports db

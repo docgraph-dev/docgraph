@@ -227,6 +227,9 @@ correction, and measures/promotes better configurations — all append-only and 
 - **Dynamic few-shot bank**: high-confidence accepted facts (≥ `--min-conf`) become
   `pro_examples`, injected into the extraction prompt **by document type**, preferring
   predicate diversity (a spread of relation types, not repeats of the most common one).
+- **Learn from negatives**: rejected extractions (with reasons, hard/low-confidence first)
+  become `pro_negative_examples`, injected as contrastive "do NOT extract" examples —
+  the model learns its failure modes, not just its successes.
 - **Fine-tuning export**: `export-training` emits verified (evidence → relation) pairs as
   messages-format JSONL for LoRA fine-tuning. Learning is explicit and auditable (`pro audit`).
 
@@ -259,11 +262,21 @@ correction, and measures/promotes better configurations — all append-only and 
   `GET /routing` · `POST /routing/learn`.
 - **Drift monitoring**: `pro drift` compares recent verified-rate / confidence against the
   historical baseline and raises an audited alert on degradation. `GET /drift`.
-- **Active learning**: `pro review-queue` surfaces the lowest-confidence visible facts most
-  worth human review; `--impact` prioritizes low-confidence facts about **central** entities
-  (calibrated confidence × PageRank) so high-leverage corrections surface first.
-  `pro learn` also calibrates confidence to empirical review acceptance rates
-  (`pro_conf_calibration`). `GET /review-queue` · `GET /calibration`.
+- **Active learning**: `pro review-queue` samples facts worth human review by strategy —
+  `confidence` (lowest), `uncertainty` (nearest the decision boundary), `committee`
+  (verdicts disagree), or `--impact` (low-confidence × central entities, calibrated
+  confidence × PageRank). `GET /review-queue?strategy=…`.
+- **Feature-based calibration**: `pro learn` trains a logistic-regression model
+  (`pro_calibration_model`) on feedback verdicts over evidence-coverage / predicate /
+  confidence / corroboration features, applied at read time (fact rows stay immutable).
+  `GET /calibration` (binned) · `GET /calibration/model`.
+- **Autonomous improvement loop**: `pro improve-cycle` re-mines feedback (aliases, ±examples,
+  calibration), re-learns routing, and checks drift (degradation triggers re-learning);
+  `pro auto-improve --interval N` runs it on a schedule. `pro evaluate --auto-promote`
+  promotes a challenger that beats the champion automatically. `POST /improve/cycle`.
+- **Reliable reasoning**: link prediction only uses facts above `min_confidence` (default
+  0.7) and weights derived confidence by the weakest source × a per-rule reliability weight,
+  so noisy extractions don't propagate into nonsense derived edges.
 
 > **Honest caveat:** correction quality is bounded by judge quality — a small (3B) judge can
 > false-negative a valid fact. The recovery loop is built in: the verdict is logged as

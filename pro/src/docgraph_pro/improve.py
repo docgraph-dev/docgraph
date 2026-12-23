@@ -277,37 +277,80 @@ def drift_report(conn, recent_minutes: int = 120, audit: bool = True) -> dict:
             "verified_drop": drift, "degraded": degraded}
 
 
-def review_queue(conn, limit: int = 50, impact: bool = False) -> list[dict]:
-    """Active learning: facts most worth human review.
+def review_queue(conn, limit: int = 50, impact: bool = False,
+                 strategy: str = "confidence") -> list[dict]:
+    """Active learning: facts most worth human review, by sampling strategy.
 
-    Default: lowest-confidence visible facts (fast SQL — used by dashboard polling).
-    impact=True: prioritize by urgency = (1 - calibrated confidence) weighted by the
-    fact's graph centrality (PageRank), so low-confidence facts about central
-    entities — whose corrections propagate furthest — surface first. Heavier
-    (builds the visible graph); intended for on-demand CLI/API use."""
+    - confidence (default): lowest-confidence visible facts (fast SQL; dashboard).
+    - uncertainty: facts nearest the decision boundary (confidence ~0.5) — the
+      corrections that teach the most per human effort.
+    - committee: facts where feedback verdicts disagree (judge vs human, etc.).
+    - impact (or impact=True): urgency = (1 - calibrated confidence) weighted by
+      graph centrality, so low-confidence facts about central entities surface first.
+    The heavier strategies are for on-demand CLI/API use."""
+    from .search import _rows_to_hits
+
+    if impact:
+        strategy = "impact"
     p = db.defaults(conn, None, None)
-    fetch = limit * 5 if impact else limit
+
+    if strategy == "committee":
+        ids = [r[0] for r in conn.execute(
+            "SELECT fact_id FROM pro_feedback WHERE fact_id IS NOT NULL "
+            "GROUP BY fact_id HAVING count(DISTINCT verdict) > 1"
+        )]
+        if not ids:
+            return []
+        rows = conn.execute(
+            f"""
+            {db.CHAIN_CTE}
+            SELECT {db.FACT_COLUMNS}
+            FROM pro_facts f {db.VISIBILITY} AND f.id = ANY(%(ids)s)
+            ORDER BY f.confidence ASC LIMIT %(limit)s
+            """,
+            {**p, "ids": ids, "limit": limit},
+        ).fetchall()
+        out = []
+        for h in _rows_to_hits(rows):
+            d = h.as_dict()
+            d["strategy"] = "committee"
+            out.append(d)
+        return out
+
+    order = ("abs(f.confidence - 0.5) ASC, f.id DESC" if strategy == "uncertainty"
+             else "f.confidence ASC, f.id DESC")
+    fetch = limit * 5 if strategy == "impact" else limit
     rows = conn.execute(
         f"""
         {db.CHAIN_CTE}
         SELECT {db.FACT_COLUMNS}
         FROM pro_facts f {db.VISIBILITY}
-        ORDER BY f.confidence ASC, f.id DESC LIMIT %(limit)s
+        ORDER BY {order} LIMIT %(limit)s
         """,
         {**p, "limit": fetch},
     ).fetchall()
-    from .search import _rows_to_hits
-
     hits = _rows_to_hits(rows)
-    if not impact:
+    if strategy == "confidence":
         return [h.as_dict() for h in hits]
+    if strategy == "uncertainty":
+        out = []
+        for h in hits:
+            d = h.as_dict()
+            d["uncertainty"] = round(1.0 - abs(h.confidence - 0.5) * 2, 3)
+            d["strategy"] = "uncertainty"
+            out.append(d)
+        return out
 
+    # impact: calibrated confidence x centrality
     import networkx as nx
 
     from . import analytics, confidence
+    from .ontology import Ontology
 
+    model = confidence.load_feature_model(conn)
     cal = confidence.calibration_map(conn)
     counts = db.corroboration_counts(conn)
+    known = frozenset(Ontology.load().predicates)
     g = analytics.build_graph(conn)
     simple = nx.DiGraph()
     for u, v in g.edges():
@@ -318,14 +361,44 @@ def review_queue(conn, limit: int = 50, impact: bool = False) -> list[dict]:
     out = []
     for h in hits:
         n_src = counts.get(h.id, 0)
-        base = confidence.corroborated_confidence(h.confidence, n_src)
-        conf = confidence.apply_calibration(base, cal)
+        if model:
+            feats = confidence.relation_features(
+                h.subject, h.predicate, h.object, h.evidence, h.confidence, known, n_src)
+            conf = confidence.feature_confidence(feats, model)
+        else:
+            base = confidence.corroborated_confidence(h.confidence, n_src)
+            conf = confidence.apply_calibration(base, cal)
         imp = (max(cent.get(h.subject, 0.0), cent.get(h.object, 0.0)) / maxc) if maxc else 0.0
         d = h.as_dict()
         d["corroboration"] = n_src
         d["calibrated_confidence"] = round(conf, 3)
         d["impact"] = round(imp, 3)
         d["urgency"] = round((1 - conf) * (0.5 + 0.5 * imp), 3)
+        d["strategy"] = "impact"
         out.append(d)
     out.sort(key=lambda d: d["urgency"], reverse=True)
     return out[:limit]
+
+
+def improve_cycle(conn) -> dict:
+    """One autonomous improvement cycle: re-mine the feedback store (aliases,
+    positive + negative examples, binned + feature calibration), re-learn cost-aware
+    and ML-tier routing, and check drift. Drift degradation triggers the re-learning
+    above (already run) and is audited. Designed to be called on a schedule."""
+    from . import learning
+
+    learned = learning.learn(conn)
+    routing = learn_routing(conn)
+    ml_routing = learn_ml_routing(conn)
+    drift = drift_report(conn, audit=True)
+    if drift.get("degraded"):
+        db.audit(conn, "drift_relearn",
+                 {"verified_drop": drift.get("verified_drop")}, "auto-improve")
+    db.audit(conn, "improve_cycle",
+             {"aliases": len(learned["aliases_promoted"]),
+              "examples": learned["examples_mined"],
+              "negatives": learned["negatives_mined"],
+              "routing_rows": len(routing), "ml_rows": len(ml_routing),
+              "drift_degraded": bool(drift.get("degraded"))}, "auto-improve")
+    conn.commit()
+    return {"learn": learned, "routing": routing, "ml_routing": ml_routing, "drift": drift}

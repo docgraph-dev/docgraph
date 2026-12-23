@@ -724,6 +724,8 @@ def evaluate(
     formats: str = typer.Option("md,docx,pptx,xlsx,pdf", "--formats"),
     as_json: bool = typer.Option(False, "--json"),
     out: Optional[str] = typer.Option(None, "--out", help="Write JSON report to file"),
+    auto_promote: bool = typer.Option(False, "--auto-promote",
+        help="Automatically promote this evaluation if it beats the champion"),
 ):
     """Accuracy metrics (precision/recall/F1) against the annotated gold corpus.
 
@@ -760,12 +762,15 @@ def evaluate(
     overall = metrics.combine(list(per_format.values()))
     latency = round(time.perf_counter() - t0, 3)
     model = os.getenv("DOCGRAPH_MODEL", "gate") if live else "gate"
+    promotion = None
     with db.connection(_settings(ctx)) as conn:
         eval_id = improve.record_evaluation(
             conn, model, overall.as_dict(), latency, len(fmts),
             config={"mode": "live" if live else "gate", "formats": fmts},
         )
         conn.commit()
+        if auto_promote:
+            promotion = improve.promote(conn, eval_id)
     payload = {
         "mode": "live" if live else "gate",
         "eval_id": eval_id,
@@ -773,6 +778,8 @@ def evaluate(
         "per_format": {f: r.as_dict() for f, r in per_format.items()},
         "overall": overall.as_dict(),
     }
+    if promotion is not None:
+        payload["promotion"] = promotion
     if out:
         Path(out).write_text(jsonlib.dumps(payload, indent=2), encoding="utf-8")
     if as_json:
@@ -924,22 +931,70 @@ def drift(ctx: typer.Context, minutes: int = typer.Option(120, "--minutes"),
 def review_queue(ctx: typer.Context, limit: int = typer.Option(50, "--limit"),
                  impact: bool = typer.Option(False, "--impact",
                      help="Prioritize by calibrated confidence x graph centrality"),
+                 strategy: str = typer.Option("confidence", "--strategy",
+                     help="confidence | uncertainty | committee | impact"),
                  as_json: bool = typer.Option(False, "--json")):
-    """Active learning: facts most worth human review (lowest confidence, or
-    --impact for low-confidence facts about central entities)."""
+    """Active learning: facts most worth human review. Strategies: confidence
+    (lowest), uncertainty (near the decision boundary), committee (verdicts
+    disagree), impact (low-confidence x central entities)."""
     from . import db, improve
 
     with db.connection(_settings(ctx)) as conn:
-        rows = improve.review_queue(conn, limit, impact=impact)
+        rows = improve.review_queue(conn, limit, impact=impact, strategy=strategy)
     if as_json:
         print(jsonlib.dumps(rows, indent=2))
         return
     for r in rows:
         extra = (f" urgency {r['urgency']:.2f} (impact {r['impact']:.2f})"
-                 if impact else "")
+                 if r.get("strategy") == "impact" else "")
         print(f"#{r['id']} conf {r['confidence']:.2f}{extra} {r['subject']} —{r['predicate']}→ "
               f"{r['object']}  ({r['document']})")
-    print(f"{len(rows)} fact(s) queued for review")
+    print(f"{len(rows)} fact(s) queued for review ({strategy})")
+
+
+@app.command(name="improve-cycle")
+def improve_cycle(ctx: typer.Context, as_json: bool = typer.Option(False, "--json")):
+    """Run one autonomous improvement cycle: re-mine feedback (aliases, +/- examples,
+    calibration), re-learn routing, and check drift."""
+    from . import db, improve
+
+    with db.connection(_settings(ctx)) as conn:
+        summary = improve.improve_cycle(conn)
+    if as_json:
+        print(jsonlib.dumps(summary, indent=2, default=str))
+        return
+    ln = summary["learn"]
+    print(f"aliases {len(ln['aliases_promoted'])}, examples {ln['examples_mined']}, "
+          f"negatives {ln['negatives_mined']}, routing {len(summary['routing'])}, "
+          f"ml-routing {len(summary['ml_routing'])}")
+    fc = ln.get("feature_calibration")
+    if fc:
+        print(f"feature calibration: n={fc['n']} accuracy={fc['accuracy']}")
+    print(f"drift degraded: {summary['drift'].get('degraded')}")
+
+
+@app.command(name="auto-improve")
+def auto_improve(ctx: typer.Context,
+                 interval: int = typer.Option(3600, "--interval", help="seconds between cycles"),
+                 cycles: int = typer.Option(0, "--cycles", help="stop after N cycles (0 = forever)")):
+    """Run improvement cycles on a schedule (autonomous self-improvement loop)."""
+    import time as _time
+
+    from . import db, improve
+
+    settings = _settings(ctx)
+    n = 0
+    while True:
+        with db.connection(settings) as conn:
+            summary = improve.improve_cycle(conn)
+        n += 1
+        ln = summary["learn"]
+        print(f"[cycle {n}] aliases {len(ln['aliases_promoted'])}, "
+              f"examples {ln['examples_mined']}, negatives {ln['negatives_mined']}, "
+              f"drift_degraded={summary['drift'].get('degraded')}", flush=True)
+        if cycles and n >= cycles:
+            break
+        _time.sleep(interval)
 
 
 @app.command()

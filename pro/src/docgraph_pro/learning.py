@@ -72,6 +72,50 @@ def mine_examples(conn, min_conf: float = 0.8, limit: int = 1000) -> int:
     return n
 
 
+def mine_negatives(conn, limit: int = 500) -> int:
+    """Harvest rejected extractions (with reasons) into a negative-example bank —
+    contrastive 'do not extract this' signal. Hard examples (low confidence) are
+    prioritized so learning focuses on the model's actual failure modes."""
+    rows = conn.execute(
+        """
+        SELECT d.doc_type, f.subject, f.predicate, f.object, f.evidence,
+               fb.reason, f.confidence
+        FROM pro_feedback fb
+        JOIN pro_facts f ON f.id = fb.fact_id
+        LEFT JOIN pro_documents d ON d.id = f.doc_id
+        WHERE fb.verdict = 'rejected' AND fb.fact_id IS NOT NULL
+        ORDER BY f.confidence ASC LIMIT %s
+        """,
+        (limit,),
+    ).fetchall()
+    n = 0
+    for doc_type, s, p, o, ev, reason, conf in rows:
+        ins = conn.execute(
+            "INSERT INTO pro_negative_examples(doc_type, subject, predicate, object, evidence, reason) "
+            "VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT (subject, predicate, object, evidence) "
+            "DO NOTHING RETURNING id",
+            (doc_type, s, p, o, ev, reason),
+        ).fetchone()
+        n += int(ins is not None)
+    return n
+
+
+def negative_examples(conn, doc_type: str | None, k: int = 2) -> list[dict]:
+    rows = conn.execute(
+        "SELECT subject, predicate, object, evidence, reason FROM pro_negative_examples "
+        "WHERE doc_type = %s ORDER BY id DESC LIMIT %s",
+        (doc_type, k),
+    ).fetchall()
+    if not rows:
+        rows = conn.execute(
+            "SELECT subject, predicate, object, evidence, reason FROM pro_negative_examples "
+            "ORDER BY id DESC LIMIT %s",
+            (k,),
+        ).fetchall()
+    return [{"subject": s, "predicate": p, "object": o, "evidence": ev, "reason": r}
+            for s, p, o, ev, r in rows]
+
+
 def few_shot_examples(conn, doc_type: str | None, k: int = 3) -> list[dict]:
     """Select few-shot examples preferring predicate diversity.
 
@@ -109,13 +153,19 @@ def few_shot_examples(conn, doc_type: str | None, k: int = 3) -> list[dict]:
             for s, p, o, ev in selected]
 
 
-def build_prompt(doc_type: str, examples: list[dict] | None = None) -> str:
+def build_prompt(doc_type: str, examples: list[dict] | None = None,
+                 negatives: list[dict] | None = None) -> str:
     base = SYSTEM_PROMPT.format(doc_type=doc_type)
-    if not examples:
-        return base
-    lines = [json.dumps({k: ex[k] for k in ("subject", "predicate", "object", "evidence")},
-                        ensure_ascii=False) for ex in examples]
-    return base + "\nLearned examples of correct extractions:\n" + "\n".join(lines)
+    if examples:
+        lines = [json.dumps({k: ex[k] for k in ("subject", "predicate", "object", "evidence")},
+                            ensure_ascii=False) for ex in examples]
+        base += "\nLearned examples of correct extractions:\n" + "\n".join(lines)
+    if negatives:
+        nlines = [json.dumps({k: ex[k] for k in ("subject", "predicate", "object", "evidence")},
+                             ensure_ascii=False) for ex in negatives]
+        base += ("\nDo NOT extract relations like these rejected examples "
+                 "(wrong predicate, unsupported, or metadata):\n" + "\n".join(nlines))
+    return base
 
 
 def export_training(conn, out: str, min_conf: float = 0.8, limit: int = 5000) -> int:
@@ -152,9 +202,12 @@ def learn(conn, min_count: int = 3, min_conf: float = 0.8) -> dict:
 
     aliases = learn_aliases(conn, min_count)
     examples = mine_examples(conn, min_conf)
+    negatives = mine_negatives(conn)
     calibration = confidence.learn_calibration(conn)
-    db.audit(conn, "learn", {"aliases_promoted": len(aliases), "examples_mined": examples},
-             "learner")
+    feature_model = confidence.learn_feature_calibration(conn)
+    db.audit(conn, "learn", {"aliases_promoted": len(aliases), "examples_mined": examples,
+                             "negatives_mined": negatives}, "learner")
     conn.commit()
     return {"aliases_promoted": aliases, "examples_mined": examples,
-            "calibration_bins": calibration}
+            "negatives_mined": negatives, "calibration_bins": calibration,
+            "feature_calibration": feature_model}

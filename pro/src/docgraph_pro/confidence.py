@@ -1,6 +1,7 @@
 """Transparent heuristic confidence in [0, 1]. Evidence gate is mandatory upstream;
 this scores how well-supported a surviving relation is. No ML, fully auditable."""
 
+import json
 import re
 
 
@@ -128,3 +129,88 @@ def corroborated_confidence(base: float, n_sources: int) -> float:
     if n_sources <= 0:
         return base
     return min(1.0, round(base + 0.05 * math.sqrt(n_sources), 3))
+
+
+FEATURE_NAMES = ["ev_len", "cov_subj", "cov_obj", "pred_known", "conf", "corrob"]
+
+
+def relation_features(subject, predicate, object_, evidence, confidence,
+                      known_predicates, n_corrob=0) -> list[float]:
+    """Feature vector for a relation, used by the learned calibration model."""
+    from . import evidence as ev
+
+    ev_tokens = ev.tokens(ev.norm(evidence))
+    return [
+        min(len(evidence) / 200.0, 1.0),
+        ev.coverage(subject, ev_tokens),
+        ev.coverage(object_, ev_tokens),
+        1.0 if predicate in known_predicates else 0.0,
+        float(confidence),
+        min(n_corrob / 5.0, 1.0),
+    ]
+
+
+def learn_feature_calibration(conn, lr: float = 0.1, epochs: int = 300,
+                              l2: float = 0.01) -> dict | None:
+    """Train a logistic-regression calibration model on feedback verdicts.
+
+    Features (evidence length, subject/object coverage, predicate known, raw
+    confidence, corroboration) predict P(accepted). Stored in pro_calibration_model
+    and applied at read time — fact rows stay immutable. Returns None if too few
+    labeled examples."""
+    import numpy as np
+
+    from . import db
+    from .ontology import Ontology
+
+    known = frozenset(Ontology.load().predicates)
+    counts = db.corroboration_counts(conn)
+    rows = conn.execute(
+        """
+        SELECT f.subject, f.predicate, f.object, f.evidence, f.confidence, fb.verdict, f.id
+        FROM pro_feedback fb JOIN pro_facts f ON f.id = fb.fact_id
+        WHERE fb.fact_id IS NOT NULL AND fb.verdict IN ('accepted', 'rejected')
+        """
+    ).fetchall()
+    if len(rows) < 10:
+        return None
+    X, y = [], []
+    for s, p, o, ev, conf, verdict, fid in rows:
+        X.append(relation_features(s, p, o, ev, conf, known, counts.get(fid, 0)))
+        y.append(1.0 if verdict == "accepted" else 0.0)
+    X = np.array(X, dtype=float)
+    y = np.array(y, dtype=float)
+    w = np.zeros(X.shape[1])
+    b = 0.0
+    for _ in range(epochs):
+        pred = 1.0 / (1.0 + np.exp(-np.clip(X @ w + b, -30, 30)))
+        err = pred - y
+        w -= lr * (X.T @ err / len(y) + l2 * w)
+        b -= lr * float(err.mean())
+    pred = 1.0 / (1.0 + np.exp(-np.clip(X @ w + b, -30, 30)))
+    acc = float(((pred >= 0.5) == (y >= 0.5)).mean())
+    conn.execute(
+        "INSERT INTO pro_calibration_model(weights, bias, feature_names, n, accuracy) "
+        "VALUES (%s,%s,%s,%s,%s)",
+        (json.dumps(w.tolist()), float(b), json.dumps(FEATURE_NAMES), len(y), acc),
+    )
+    db.audit(conn, "feature_calibration", {"n": len(y), "accuracy": round(acc, 3)}, "learner")
+    conn.commit()
+    return {"n": len(y), "accuracy": round(acc, 3),
+            "weights": w.tolist(), "bias": float(b)}
+
+
+def load_feature_model(conn) -> dict | None:
+    row = conn.execute(
+        "SELECT weights, bias, feature_names FROM pro_calibration_model ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    if not row:
+        return None
+    return {"weights": row[0], "bias": row[1], "names": row[2]}
+
+
+def feature_confidence(features: list[float], model: dict) -> float:
+    import math
+
+    z = sum(w * x for w, x in zip(model["weights"], features)) + model["bias"]
+    return 1.0 / (1.0 + math.exp(-max(-30.0, min(30.0, z))))

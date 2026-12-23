@@ -29,23 +29,34 @@ def _name_type_map(conn) -> dict[str, str]:
     return m
 
 
-def infer_relations(conn, ontology: Ontology | None = None) -> list[dict]:
+RULE_WEIGHTS = {"transitive": 0.8, "symmetric": 0.9, "inverse": 0.9}
+
+
+def infer_relations(conn, ontology: Ontology | None = None,
+                    min_confidence: float = 0.7, rule_weights: dict | None = None) -> list[dict]:
     """Derive new edges by transitive/symmetric/inverse rules; insert into
-    pro_inferred (deduped, never touching extracted facts). Returns new edges."""
+    pro_inferred (deduped, never touching extracted facts). Returns new edges.
+
+    Only facts at or above min_confidence support inference (so noisy low-confidence
+    extractions don't propagate). A derived edge's confidence is the weakest source
+    confidence scaled by the rule's reliability weight."""
     from .analytics import visible_facts
     from .resolve import norm_name
 
-    facts = visible_facts(conn)
+    weights = {**RULE_WEIGHTS, **(rule_weights or {})}
+    facts = [h for h in visible_facts(conn) if h.confidence >= min_confidence]
     # direct edge -> supporting fact id, per predicate; keep original casing
     by_pred: dict[str, dict[tuple, int]] = {}
     extracted = set()
     orig: dict[str, str] = {}
+    conf_by_id: dict[int, float] = {}
     for h in facts:
         key = (norm_name(h.subject), h.predicate, norm_name(h.object))
         extracted.add(key)
         by_pred.setdefault(h.predicate, {})[(norm_name(h.subject), norm_name(h.object))] = h.id
         orig.setdefault(norm_name(h.subject), h.subject)
         orig.setdefault(norm_name(h.object), h.object)
+        conf_by_id[h.id] = h.confidence
 
     existing = {
         (norm_name(s), p, norm_name(o))
@@ -59,16 +70,19 @@ def infer_relations(conn, ontology: Ontology | None = None) -> list[dict]:
             return
         s_disp = orig.get(norm_name(subj), subj)
         o_disp = orig.get(norm_name(obj), obj)
+        src = [conf_by_id[f] for f in support if f in conf_by_id]
+        conf = round(min(src) * weights.get(rule, 0.8), 3) if src else 0.5
         ins = conn.execute(
             "INSERT INTO pro_inferred(subject, predicate, object, rule, support_facts, confidence) "
             "VALUES (%s,%s,%s,%s,%s::jsonb,%s) ON CONFLICT (subject, predicate, object) "
             "DO NOTHING RETURNING id",
-            (s_disp, pred, o_disp, rule, json.dumps(support), 0.6),
+            (s_disp, pred, o_disp, rule, json.dumps(support), conf),
         ).fetchone()
         if ins:
             existing.add(key)
             new.append({"id": ins[0], "subject": s_disp, "predicate": pred,
-                        "object": o_disp, "rule": rule, "support_facts": support})
+                        "object": o_disp, "rule": rule, "support_facts": support,
+                        "confidence": conf})
 
     # symmetric: A p B -> B p A
     for pred in SYMMETRIC:

@@ -132,7 +132,8 @@ def _retry_llm(llm, text, schema, system):
 
 
 def _extract_chunk(llm, ch: str, doc_type: str, ontology: Ontology,
-                   learned: dict | None = None, examples: list | None = None):
+                   learned: dict | None = None, examples: list | None = None,
+                   negatives: list | None = None):
     """Returns (extraction, proposed_count) — proposed is pre-gate, for metrics."""
     from .learning import build_prompt
 
@@ -140,7 +141,7 @@ def _extract_chunk(llm, ch: str, doc_type: str, ontology: Ontology,
         llm,
         ch,
         ontology.chunk_schema(),
-        build_prompt(doc_type, examples),
+        build_prompt(doc_type, examples, negatives),
     )
     nprop = len(x.relations)
     nch = evidence.norm(ch)
@@ -286,6 +287,13 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
             _ex_cache[doc_type] = learning.few_shot_examples(conn, doc_type)
         return _ex_cache[doc_type]
 
+    _neg_cache: dict[str, list] = {}
+
+    def negatives_for(doc_type: str) -> list:
+        if doc_type not in _neg_cache:
+            _neg_cache[doc_type] = learning.negative_examples(conn, doc_type)
+        return _neg_cache[doc_type]
+
     from . import improve
     _route_cache: dict[str, bool] = {}
     _ml_cache: dict[str, bool] = {}
@@ -396,7 +404,8 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
         extract_t0 = time.perf_counter()
         chunk_futs = [
             pool.submit(_extract_chunk, llm, ch, metas[d].doc_type, ontology,
-                        learned, examples_for(metas[d].doc_type)) for d, ch in tasks
+                        learned, examples_for(metas[d].doc_type),
+                        negatives_for(metas[d].doc_type)) for d, ch in tasks
         ]
         for idx, (d, _) in enumerate(tasks, 1):
             emit("extract", d, path_by_doc[d], chunk=idx,
@@ -446,7 +455,8 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
                 note("big_extract", 0, len(big_tasks))
                 big_futs = [
                     pool.submit(_extract_chunk, big_llm, ch, metas[d].doc_type, ontology,
-                                learned, examples_for(metas[d].doc_type))
+                                learned, examples_for(metas[d].doc_type),
+                                negatives_for(metas[d].doc_type))
                     for d, ch in big_tasks
                 ]
                 big_results: dict[str, list] = {d: [] for d in big_meta}
