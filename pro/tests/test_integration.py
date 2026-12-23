@@ -448,6 +448,52 @@ def test_queue_stats_and_enqueue_api(conn, settings, docs, embedder, fake_llm, m
         assert r["enqueued"] == 1
 
 
+def test_version_digits_block_merge(conn, settings):
+    from docgraph_pro import resolve
+
+    c1, id1, created1 = resolve.resolve_entity(conn, "Annual Leave Policy 2025", "Policy")
+    c2, id2, created2 = resolve.resolve_entity(conn, "Annual Leave Policy 2026", "Policy")
+    assert created1 and created2 and id1 != id2  # years must not auto-merge
+    assert c1 != c2
+
+
+def test_review_alias_flow(conn, settings, monkeypatch):
+    from docgraph_pro import resolve
+
+    resolve.resolve_entity(conn, "Human Resources", "Organisation")
+    sim = conn.execute(
+        "SELECT similarity('human resourse', 'human resources')"
+    ).fetchone()[0]
+    monkeypatch.setattr(resolve, "REVIEW_THRESHOLD", sim - 0.05)
+    canonical, eid, created = resolve.resolve_entity(
+        conn, "Human Resourse", "Organisation", threshold=sim + 0.05
+    )
+    assert created  # borderline: new entity, not auto-merge
+    pending = resolve.pending_aliases(conn)
+    assert any(p["alias"] == "human resourse" and p["candidate"] == "Human Resources" for p in pending)
+    # review aliases do not canonicalize until approved
+    assert resolve.resolve_object(conn, "Human Resourse") == "Human Resourse"
+    resolve.approve_alias(conn, "Human Resourse")
+    conn.commit()
+    assert resolve.resolve_object(conn, "Human Resourse") == "Human Resources"
+    assert resolve.pending_aliases(conn) == []
+
+
+def test_alias_reject(conn, settings, monkeypatch):
+    from docgraph_pro import resolve
+
+    resolve.resolve_entity(conn, "Human Resources", "Organisation")
+    sim = conn.execute(
+        "SELECT similarity('human resourse', 'human resources')"
+    ).fetchone()[0]
+    monkeypatch.setattr(resolve, "REVIEW_THRESHOLD", sim - 0.05)
+    resolve.resolve_entity(conn, "Human Resourse", "Organisation", threshold=sim + 0.05)
+    resolve.reject_alias(conn, "Human Resourse")
+    conn.commit()
+    assert resolve.pending_aliases(conn) == []
+    assert resolve.resolve_object(conn, "Human Resourse") == "Human Resourse"
+
+
 def test_mcp_server_tools(settings, monkeypatch):
     from docgraph_pro import mcp_ext
 

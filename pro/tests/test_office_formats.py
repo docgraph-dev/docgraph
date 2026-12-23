@@ -83,3 +83,41 @@ def test_office_format_ingests(conn, settings, office_files, fake_llm, fmt):
     ).fetchone()
     assert row[0] == "25 days annual leave"
     assert "25 days of annual leave" in row[1]
+
+
+@pytest.mark.parametrize("fmt", ["docx", "pptx", "xlsx", "pdf"])
+def test_office_gold_vs_noise(conn, settings, office_files, fmt):
+    """Gold-standard harness: a noisy extractor proposes 4 relations; the gate
+    must keep exactly the gold one (precision 1.0, recall 1.0 on this fixture)."""
+    from docgraph.models import ChunkExtraction, DocMeta, Entity, Relation
+
+    def noisy_llm(text, schema, system):
+        if schema is DocMeta:
+            return DocMeta(title="Title: Office Policy", doc_type="policy")
+        return ChunkExtraction(
+            entities=[Entity(name="Staff", type="Concept")],
+            relations=[
+                # gold: verbatim clause mentioning subject and object
+                Relation(subject="Staff", predicate="entitled_to",
+                         object="25 days annual leave", evidence=SENTENCE),
+                # noise: bibliographic metadata with a short anchor
+                Relation(subject="Article", predicate="references",
+                         object="DOI 10.1/x", evidence="DOI: 10.1/x"),
+                # noise: object not mentioned in the evidence
+                Relation(subject="Staff", predicate="entitled_to",
+                         object="99 weeks sabbatical", evidence=SENTENCE),
+                # noise: subject not mentioned in the evidence
+                Relation(subject="Contractors", predicate="entitled_to",
+                         object="25 days annual leave", evidence=SENTENCE),
+            ],
+        )
+
+    path = office_files[fmt]
+    reports = ingest_paths([str(path)], settings, embedder=FakeEmbedder(), llm=noisy_llm)
+    r = reports[0]
+    assert r.status == "ingested", f"{fmt}: {r.reason}"
+    assert r.facts == 1, f"{fmt}: gate kept {r.facts}, expected only the gold relation"
+    row = conn.execute(
+        "SELECT subject, object FROM pro_facts WHERE doc_id = %s", (r.doc_id,)
+    ).fetchone()
+    assert row == ("Staff", "25 days annual leave")

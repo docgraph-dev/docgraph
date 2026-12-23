@@ -1,11 +1,18 @@
 """Entity resolution: canonical names + alias table + trigram fuzzy matching.
 
-Resolution is write-time and auditable: facts store the canonical name, and
-every auto-merge is recorded as an alias row (source='auto') plus audit entry.
+Safety rules:
+- names carrying different version/year digits never auto-merge
+  ('Annual Leave Policy 2025' vs '...2026' are distinct entities)
+- borderline similarities (review_threshold..threshold) create a REVIEW alias
+  (source='review') instead of merging; resolution ignores review aliases until
+  approved via `pro alias-approve`
+- every auto-merge and review candidate is auditable
 """
 
 import re
 import unicodedata
+
+REVIEW_THRESHOLD = 0.70
 
 
 def norm_name(s: str) -> str:
@@ -14,37 +21,37 @@ def norm_name(s: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
-def resolve_entity(
-    conn, name: str, etype: str = "Concept", threshold: float = 0.85
-) -> tuple[str, int, bool]:
-    """Return (canonical_name, entity_id, created), fuzzy-merging when similar."""
-    n = norm_name(name)
-    if not n:
-        raise ValueError("empty entity name")
-    row = conn.execute(
-        "SELECT e.canonical, e.id FROM pro_aliases a "
-        "JOIN pro_entities e ON e.id = a.entity_id WHERE a.alias = %s LIMIT 1",
-        (n,),
-    ).fetchone()
-    if row:
-        return row[0], row[1], False
+def digits(s: str) -> frozenset[str]:
+    return frozenset(re.findall(r"\d+", s))
 
-    match = conn.execute(
+
+def mergeable(a: str, b: str) -> bool:
+    da, db_ = digits(a), digits(b)
+    if da and db_ and da != db_:
+        return False
+    return True
+
+
+def _lookup(conn, alias: str):
+    return conn.execute(
+        "SELECT e.canonical, e.id FROM pro_aliases a "
+        "JOIN pro_entities e ON e.id = a.entity_id "
+        "WHERE a.alias = %s AND a.source <> 'review' LIMIT 1",
+        (alias,),
+    ).fetchone()
+
+
+def _best_match(conn, n: str, min_sim: float):
+    return conn.execute(
         "SELECT e.canonical, e.id, similarity(a.alias, %s) AS sim "
         "FROM pro_aliases a JOIN pro_entities e ON e.id = a.entity_id "
-        "WHERE similarity(a.alias, %s) >= %s "
+        "WHERE a.source <> 'review' AND similarity(a.alias, %s) >= %s "
         "ORDER BY sim DESC, e.id LIMIT 1",
-        (n, n, threshold),
+        (n, n, min_sim),
     ).fetchone()
-    if match:
-        canonical, eid = match[0], match[1]
-        conn.execute(
-            "INSERT INTO pro_aliases(alias, entity_id, source) VALUES (%s,%s,'auto') "
-            "ON CONFLICT DO NOTHING",
-            (n, eid),
-        )
-        return canonical, eid, False
 
+
+def _create(conn, name: str, n: str, etype: str) -> tuple[str, int]:
     row = conn.execute(
         "INSERT INTO pro_entities(canonical, type) VALUES (%s,%s) "
         "ON CONFLICT (canonical, type) DO UPDATE SET canonical = EXCLUDED.canonical "
@@ -57,7 +64,44 @@ def resolve_entity(
         "ON CONFLICT DO NOTHING",
         (n, eid),
     )
-    return name.strip(), eid, True
+    return name.strip(), eid
+
+
+def resolve_entity(
+    conn, name: str, etype: str = "Concept", threshold: float = 0.85
+) -> tuple[str, int, bool]:
+    """Return (canonical_name, entity_id, created), fuzzy-merging when safe."""
+    from . import db
+
+    n = norm_name(name)
+    if not n:
+        raise ValueError("empty entity name")
+    row = _lookup(conn, n)
+    if row:
+        return row[0], row[1], False
+
+    match = _best_match(conn, n, REVIEW_THRESHOLD)
+    if match and mergeable(n, match[0]):
+        canonical, eid, sim = match
+        if sim >= threshold:
+            conn.execute(
+                "INSERT INTO pro_aliases(alias, entity_id, source) VALUES (%s,%s,'auto') "
+                "ON CONFLICT DO NOTHING",
+                (n, eid),
+            )
+            return canonical, eid, False
+        canonical_new, eid_new = _create(conn, name, n, etype)
+        conn.execute(
+            "INSERT INTO pro_aliases(alias, entity_id, source) VALUES (%s,%s,'review') "
+            "ON CONFLICT DO NOTHING",
+            (n, eid),
+        )
+        db.audit(conn, "alias_candidate",
+                 {"alias": n, "candidate": canonical, "similarity": round(float(sim), 3)})
+        return canonical_new, eid_new, True
+
+    canonical, eid = _create(conn, name, n, etype)
+    return canonical, eid, True
 
 
 def resolve_object(conn, text: str, threshold: float = 0.85) -> str:
@@ -65,37 +109,53 @@ def resolve_object(conn, text: str, threshold: float = 0.85) -> str:
     n = norm_name(text)
     if not n:
         return text
-    row = conn.execute(
-        "SELECT e.canonical FROM pro_aliases a "
-        "JOIN pro_entities e ON e.id = a.entity_id WHERE a.alias = %s LIMIT 1",
-        (n,),
-    ).fetchone()
+    row = _lookup(conn, n)
     if row:
         return row[0]
-    match = conn.execute(
-        "SELECT e.canonical FROM pro_aliases a "
-        "JOIN pro_entities e ON e.id = a.entity_id "
-        "WHERE similarity(a.alias, %s) >= %s "
-        "ORDER BY similarity(a.alias, %s) DESC, e.id LIMIT 1",
-        (n, threshold, n),
-    ).fetchone()
-    return match[0] if match else text
+    match = _best_match(conn, n, threshold)
+    if match and mergeable(n, match[0]):
+        return match[0]
+    return text
 
 
-def merge_entities(conn, src: str, dst: str, actor: str = "cli") -> int:
-    """Manual merge: re-point all aliases of src onto dst. Facts keep their text."""
+def pending_aliases(conn) -> list[dict]:
+    rows = conn.execute(
+        "SELECT a.alias, e.canonical, a.created_at FROM pro_aliases a "
+        "JOIN pro_entities e ON e.id = a.entity_id WHERE a.source = 'review' "
+        "ORDER BY a.created_at"
+    ).fetchall()
+    return [{"alias": al, "candidate": c, "created_at": t.isoformat()} for al, c, t in rows]
+
+
+def approve_alias(conn, alias: str, actor: str = "cli") -> None:
     from . import db
 
-    src_n, dst_n = norm_name(src), norm_name(dst)
-    s = conn.execute(
-        "SELECT id FROM pro_entities WHERE lower(canonical) = lower(%s) LIMIT 1", (src,)
+    n = norm_name(alias)
+    review = conn.execute(
+        "SELECT entity_id FROM pro_aliases WHERE alias = %s AND source = 'review'", (n,)
     ).fetchone()
-    d = conn.execute(
-        "SELECT id FROM pro_entities WHERE lower(canonical) = lower(%s) LIMIT 1", (dst,)
-    ).fetchone()
-    if not s or not d:
-        raise SystemExit("Both source and destination entities must exist.")
-    sid, did = s[0], d[0]
+    if not review:
+        raise SystemExit(f"No pending review alias '{alias}'")
+    src = _lookup(conn, n)
+    # remove the review row first: its (alias, entity) PK would otherwise
+    # swallow the merge's re-pointed alias via ON CONFLICT DO NOTHING
+    conn.execute("DELETE FROM pro_aliases WHERE alias = %s AND source = 'review'", (n,))
+    if src:
+        merge_entities_by_id(conn, src[1], review[0], actor)
+    db.audit(conn, "alias_approved", {"alias": n, "entity_id": review[0]}, actor)
+
+
+def reject_alias(conn, alias: str, actor: str = "cli") -> None:
+    from . import db
+
+    n = norm_name(alias)
+    conn.execute("DELETE FROM pro_aliases WHERE alias = %s AND source = 'review'", (n,))
+    db.audit(conn, "alias_rejected", {"alias": n}, actor)
+
+
+def merge_entities_by_id(conn, sid: int, did: int, actor: str = "cli") -> int:
+    from . import db
+
     if sid == did:
         return 0
     conn.execute(
@@ -106,5 +166,18 @@ def merge_entities(conn, src: str, dst: str, actor: str = "cli") -> int:
     )
     conn.execute("DELETE FROM pro_aliases WHERE entity_id = %s", (sid,))
     conn.execute("DELETE FROM pro_entities WHERE id = %s", (sid,))
-    db.audit(conn, "merge", {"from": src_n, "into": dst_n, "entity_id": did}, actor)
+    db.audit(conn, "merge", {"from_id": sid, "into_id": did}, actor)
     return did
+
+
+def merge_entities(conn, src: str, dst: str, actor: str = "cli") -> int:
+    """Manual merge: re-point all aliases of src onto dst. Facts keep their text."""
+    s = conn.execute(
+        "SELECT id FROM pro_entities WHERE lower(canonical) = lower(%s) LIMIT 1", (src,)
+    ).fetchone()
+    d = conn.execute(
+        "SELECT id FROM pro_entities WHERE lower(canonical) = lower(%s) LIMIT 1", (dst,)
+    ).fetchone()
+    if not s or not d:
+        raise SystemExit("Both source and destination entities must exist.")
+    return merge_entities_by_id(conn, s[0], d[0], actor)

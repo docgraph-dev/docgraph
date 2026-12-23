@@ -44,5 +44,15 @@
   per-format end-to-end tests with generated office fixtures.
 - Worker embedder-dimension guard (fail fast on store/provider mismatch) and
   in-batch heartbeats so long batches stay visible on the fleet panel.
+- Extraction accuracy: ontology-constrained predicate vocabulary in the JSON
+  schema + predicate normalization (supersession links survive phrasing drift);
+  metadata-noise instructions + few-shot in the extraction prompt; structure-aware
+  chunking (atomic tables, section headings, sentence-boundary splits, snapped
+  overlap); hardened evidence gate (dehyphenation-tolerant verbatim match, clause
+  minimums, subject/object coverage, numeric-token anchoring); version-digit
+  merge blocking + borderline-alias review queue (`pro aliases / alias-approve /
+  alias-reject`); docling ACCURATE table mode + OCR pinned.
+- Gold-standard accuracy harness: per-format fixtures with gold + noise relations
+  assert the gate keeps exactly the gold set (precision/recall 1.0 on fixtures).
 - Tests: 9 pure unit + 14 Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.

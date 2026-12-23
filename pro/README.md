@@ -107,6 +107,27 @@ extraction → resolution → append-only facts. Queue workers accept mixed-form
 batches; Excel sheets become markdown tables, slides become per-slide text.
 Legacy binary formats (`.doc`, `.ppt`, `.xls`) are not supported — save as OOXML.
 
+## Extraction accuracy
+
+- **Ontology-constrained**: the predicate vocabulary (from `.docgraph/ontology.yaml`,
+  with a rich default) is an enum in the extraction JSON schema — guided decoding
+  enforces it. Predicates are normalized (`entitled to` → `entitled_to`) so
+  supersession links survive phrasing drift across document versions.
+- **Metadata noise filtered**: the prompt forbids bibliographic entities/relations
+  (DOIs, article IDs, journals, authors) and shows a few-shot example.
+- **Structure-aware chunking**: tables stay atomic, sections start at headings,
+  over-long paragraphs split at sentence boundaries, overlap is sentence-snapped —
+  evidence is never cut in half.
+- **Hardened evidence gate**: verbatim match tolerates PDF dehyphenation; evidence
+  must be a clause (≥20 chars, ≥5 words) mentioning both subject and object, and
+  every numeric token (IDs, doses, years) must be anchored in the quote.
+- **Safe entity resolution**: names with different version/year digits never
+  auto-merge; borderline trigram matches (0.70–0.85) become review aliases —
+  `pro aliases`, `pro alias-approve`, `pro alias-reject`.
+- **Measurable**: `tests/test_office_formats.py` includes a gold/noise harness —
+  a noisy extractor proposes 4 relations per format and the gate must keep exactly
+  the gold one.
+
 ## What Pro adds over core
 
 | Area | Core (v0.x) | Pro |

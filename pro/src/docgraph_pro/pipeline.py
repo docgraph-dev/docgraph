@@ -22,10 +22,11 @@ from pathlib import Path
 from docgraph import extract
 from docgraph.models import ChunkExtraction, DocMeta
 
-from . import confidence, db, resolve
+from . import chunking, confidence, db, evidence, resolve
 from .config import Settings
 from .embeddings import Embedder, embed_cached, get_embedder, text_sha
 from .events import EventEmitter
+from .ontology import SYSTEM_PROMPT, Ontology
 
 SUFFIXES = {".md", ".txt", ".pdf", ".docx", ".html", ".htm", ".eml", ".pptx", ".xlsx"}
 
@@ -72,12 +73,24 @@ def pro_parse(path: str) -> tuple[str, str]:
     with _converter_lock:
         if _converter is None:
             try:
-                from docling.document_converter import DocumentConverter
+                from docling.datamodel.base_models import InputFormat
+                from docling.datamodel.pipeline_options import (
+                    PdfPipelineOptions,
+                    TableFormerMode,
+                )
+                from docling.document_converter import DocumentConverter, PdfFormatOption
             except ImportError as e:
                 raise SystemExit(
                     "This format needs the pdf extra: uv pip install 'docgraph-pro[pdf]'"
                 ) from e
-            _converter = DocumentConverter()
+            opts = PdfPipelineOptions()
+            opts.do_table_structure = True
+            opts.table_structure_options.mode = TableFormerMode.ACCURATE
+            opts.do_ocr = True
+            opts.generate_page_images = False
+            _converter = DocumentConverter(
+                format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=opts)}
+            )
         return _converter.convert(str(p)).document.export_to_markdown(), sha
 
 
@@ -117,16 +130,20 @@ def _retry_llm(llm, text, schema, system):
         return llm(text, schema, system)
 
 
-def _extract_chunk(llm, ch: str, doc_type: str) -> ChunkExtraction:
+def _extract_chunk(llm, ch: str, doc_type: str, ontology: Ontology) -> ChunkExtraction:
     x = _retry_llm(
         llm,
         ch,
-        ChunkExtraction,
-        f"Extract entities and relations from this {doc_type} document. "
-        "Every relation must carry a verbatim evidence quote from the text.",
+        ontology.chunk_schema(),
+        SYSTEM_PROMPT.format(doc_type=doc_type),
     )
-    nch = extract.norm(ch)
-    x.relations = [r for r in x.relations if extract.norm(r.evidence) in nch]
+    nch = evidence.norm(ch)
+    kept = []
+    for r in x.relations:
+        if evidence.passes_gate(r.subject, r.object, r.evidence, nch):
+            r.predicate = ontology.normalize_predicate(r.predicate)
+            kept.append(r)
+    x.relations = kept
     return x
 
 
@@ -231,8 +248,10 @@ def ingest_paths(
 
         emb = embedder or get_embedder(settings)
         predicates = confidence.load_predicates()
+        ontology = Ontology.load()
         reports.extend(
-            _process_batch(conn, pending, settings, emb, llm, predicates, emit, started, note)
+            _process_batch(conn, pending, settings, emb, llm, predicates, ontology,
+                           emit, started, note)
         )
         if any(r.status == "ingested" and r.facts for r in reports):
             # fresh planner stats immediately after bulk writes; without this the
@@ -242,7 +261,7 @@ def ingest_paths(
     return finish()
 
 
-def _process_batch(conn, pending, settings, emb, llm, predicates, emit, started, note):
+def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit, started, note):
     """Shared parallel phases (metadata -> extract -> resolve/write), used by both
     direct ingest and queue workers. emit(stage, doc_id, path, **detail) routes
     events to the right run/job."""
@@ -287,7 +306,7 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, emit, started,
         tasks = [
             (d, ch)
             for _, md, _, d in live
-            for ch in extract.chunks(md)
+            for ch in chunking.chunks(md)
         ]
         chunks_per_doc: dict[str, int] = {}
         for d, _ in tasks:
@@ -295,7 +314,7 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, emit, started,
         note("extract", 0, len(tasks))
         extract_t0 = time.perf_counter()
         chunk_futs = [
-            pool.submit(_extract_chunk, llm, ch, metas[d].doc_type) for d, ch in tasks
+            pool.submit(_extract_chunk, llm, ch, metas[d].doc_type, ontology) for d, ch in tasks
         ]
         for idx, (d, _) in enumerate(tasks, 1):
             emit("extract", d, path_by_doc[d], chunk=idx,

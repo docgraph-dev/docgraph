@@ -226,6 +226,43 @@ def merge(ctx: typer.Context, src: str, dst: str):
 
 
 @app.command()
+def aliases(ctx: typer.Context, as_json: bool = typer.Option(False, "--json")):
+    """Pending alias reviews (borderline entity matches awaiting approval)."""
+    from . import db, resolve
+
+    with db.connection(_settings(ctx)) as conn:
+        rows = resolve.pending_aliases(conn)
+    if as_json:
+        print(jsonlib.dumps(rows, indent=2))
+        return
+    for r in rows:
+        print(f"{r['alias']}  →  candidate: {r['candidate']}  ({r['created_at']})")
+    print(f"{len(rows)} pending review(s)")
+
+
+@app.command(name="alias-approve")
+def alias_approve(ctx: typer.Context, alias: str):
+    """Approve a pending alias: merge its entity into the candidate."""
+    from . import db, resolve
+
+    with db.connection(_settings(ctx)) as conn:
+        resolve.approve_alias(conn, alias)
+        conn.commit()
+    print(f"Approved alias '{alias}'")
+
+
+@app.command(name="alias-reject")
+def alias_reject(ctx: typer.Context, alias: str):
+    """Reject a pending alias (entities stay separate)."""
+    from . import db, resolve
+
+    with db.connection(_settings(ctx)) as conn:
+        resolve.reject_alias(conn, alias)
+        conn.commit()
+    print(f"Rejected alias '{alias}'")
+
+
+@app.command()
 def analytics(
     ctx: typer.Context,
     algo: str = typer.Argument(..., help="pagerank | communities | paths | neighbors"),

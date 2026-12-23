@@ -115,3 +115,84 @@ def test_jats_clean():
     assert "## Methods" in md
     assert "We did things." in md
     assert "10.1/x" in md and "PMC1" in md
+
+
+def test_chunks_small_doc_single():
+    from docgraph_pro.chunking import chunks
+
+    assert chunks("short text") == ["short text"]
+
+
+def test_chunks_table_atomic():
+    from docgraph_pro.chunking import chunks
+
+    table = "| A | B |\n|---|---|\n" + "\n".join(f"| r{i} | v{i} |" for i in range(40))
+    md = "intro paragraph\n\n" + table + "\n\noutro paragraph"
+    cs = chunks(md, size=600, overlap=50)
+    table_chunks = [c for c in cs if "| r0 |" in c]
+    assert len(table_chunks) == 1
+    assert "| r39 |" in table_chunks[0]  # whole table in one chunk
+
+
+def test_chunks_heading_not_stranded():
+    from docgraph_pro.chunking import chunks
+
+    md = ("# Section One\n" + "word " * 900 + "\n# Section Two\n" + "more " * 100)
+    cs = chunks(md, size=3000, overlap=100)
+    assert all(not c.strip().endswith("# Section Two") for c in cs)
+    assert any(c.startswith("# Section Two") for c in cs)
+
+
+def test_chunks_long_paragraph_sentence_split():
+    from docgraph_pro.chunking import chunks
+
+    para = "This is a sentence. " * 400
+    cs = chunks(para, size=1000, overlap=0)
+    assert len(cs) > 1
+    assert all(c.endswith(".") for c in cs[:-1])
+
+
+def test_gate_dehyphenation():
+    from docgraph_pro.evidence import norm, passes_gate
+
+    assert norm("entitle-\nment") == "entitlement"
+    chunk_raw = "All staff have an entitle-\nment of 25 days of annual leave per year."
+    ev = "All staff have an entitlement of 25 days of annual leave per year."
+    assert passes_gate("Staff", "25 days of annual leave", ev, norm(chunk_raw))
+    good = "All permanent staff are entitled to 25 days of annual leave per leave year."
+    assert passes_gate("Staff", "25 days annual leave", good, norm(good))
+
+
+def test_gate_rejects_weak_anchors():
+    from docgraph_pro.evidence import norm, passes_gate
+
+    ev = "Journal: Oncology Research"
+    assert not passes_gate("Oncology Research", "Journal", ev, norm(ev))  # too short
+    long_weak = "Journal: Oncology Research is the journal of the article."
+    assert not passes_gate("Article 56", "Journal: Oncology Research", long_weak, norm(long_weak))
+    good = "All permanent staff are entitled to 25 days of annual leave per leave year."
+    assert not passes_gate("Contractors", "25 days annual leave", good, norm(good))
+    assert not passes_gate("Staff", "99 weeks sabbatical", good, norm(good))
+
+
+def test_ontology_normalization_and_schema():
+    from docgraph_pro.ontology import Ontology
+
+    o = Ontology()
+    assert o.normalize_predicate("entitled to") == "entitled_to"
+    assert o.normalize_predicate("is issued by") == "issued_by"
+    assert o.normalize_predicate("entitled_to") == "entitled_to"
+    schema = o.chunk_schema()
+    json_schema = schema.model_json_schema()
+    rel = json_schema["$defs"]["ProRelation"]["properties"]["predicate"]
+    assert "entitled_to" in rel["enum"]
+    assert o.chunk_schema() is schema  # cached
+
+
+def test_mergeable_version_digits():
+    from docgraph_pro.resolve import mergeable
+
+    assert not mergeable("annual leave policy 2025", "annual leave policy 2026")
+    assert mergeable("human resources", "human resourses")
+    assert mergeable("policy v2", "policy v2")
+    assert mergeable("staff", "staff members")

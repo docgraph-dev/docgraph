@@ -14,6 +14,7 @@ from . import confidence, db, queue
 from .config import Settings
 from .embeddings import get_embedder
 from .events import EventEmitter
+from .ontology import Ontology
 from .pipeline import _make_llm, _process_batch, pro_parse
 
 
@@ -138,7 +139,8 @@ def _run_batch(conn, items, settings, emb, llm, predicates, worker_id, log, note
     reports = []
     if pending:
         reports = _process_batch(
-            conn, pending, settings, emb, llm, predicates, emit, started, note
+            conn, pending, settings, emb, llm, predicates, Ontology.load(),
+            emit, started, note
         )
     for r in reports:
         item = item_by_doc.get(r.doc_id)
