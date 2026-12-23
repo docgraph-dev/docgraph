@@ -1,9 +1,11 @@
 # DocGraph Pro
 
 The governed, fast edition of [DocGraph](../README.md). Same promise — any document in,
-evidence-backed bitemporal knowledge graph out — on **Postgres + pgvector**, with hybrid
-retrieval, entity resolution, append-only governance, graph analytics, a REST API and
-extended MCP tools.
+evidence-backed bitemporal knowledge graph out — on **Postgres + pgvector**. Pro adds hybrid
+retrieval, entity resolution, append-only governance, graph analytics, multi-format ingestion
+(PDF / Word / PowerPoint / Excel / scans), a cascading **regex → ML → LLM** extractor,
+per-document accuracy metrics and refinement, a live team dashboard with an ops console, a
+REST API, extended MCP tools, and a closed **self-correct → self-learn → self-improve** loop.
 
 Pro is a **plugin package**: it mounts itself onto the core CLI as `docgraph pro` through
 the `docgraph.plugins` entry point. Core is never modified and never hard-imports Pro.
@@ -190,6 +192,67 @@ facts; the fact rows themselves are never mutated. The dashboard drawer has a
 **Refine accuracy** button (also `POST /documents/{id}/refine`) with live progress
 over SSE and a before/after metrics history.
 
+## Self-correcting, self-learning, self-improving
+
+The whole pipeline closes the loop: it checks its own output, learns from every
+correction, and measures/promotes better configurations — all append-only and auditable.
+
+### Phase 1 — self-correction
+
+- **Verification on ingest** (`DOCGRAPH_PRO_VERIFY=1`, default on): a sampled entailment
+  judge (`DOCGRAPH_PRO_VERIFY_SAMPLE=8`) checks newly written facts against their evidence;
+  unentailed facts are quarantined with an append-only `rejected` review (`auto-verify`),
+  never deleted.
+- **Contradiction detection**: same subject + predicate with conflicting objects is flagged
+  in `pro_contradictions` (deduped pairs, resolvable). `pro contradictions [--all]` ·
+  `GET /contradictions`.
+- **Feedback store**: every human and judge verdict is logged to `pro_feedback` as labeled
+  learning data — the fuel for Phase 2. `pro feedback` · `GET /feedback`.
+
+### Phase 2 — self-learning
+
+    docgraph pro learn                       # mine feedback -> aliases + few-shot bank
+    docgraph pro learn --min-count 3 --min-conf 0.8
+    docgraph pro export-training out.jsonl   # verified pairs -> LoRA instruction-tuning JSONL
+
+- **Learned predicate aliases**: corrections repeated ≥ `--min-count` times become
+  `pro_learned_aliases`, consulted **first** during predicate normalization — the ontology
+  learns phrasing drift (`requires approval` → `approved_by`).
+- **Dynamic few-shot bank**: high-confidence accepted facts (≥ `--min-conf`) become
+  `pro_examples`, injected into the extraction prompt **by document type**.
+- **Fine-tuning export**: `export-training` emits verified (evidence → relation) pairs as
+  messages-format JSONL for LoRA fine-tuning. Learning is explicit and auditable (`pro audit`).
+
+### Phase 3 — self-improvement
+
+    docgraph pro evaluate --live             # recorded to pro_evaluations (metrics + latency)
+    docgraph pro evaluations                 # accuracy/cost history over time
+    docgraph pro promote <eval-id>           # champion/challenger gate (--force to override)
+    docgraph pro champion                    # the active best configuration
+    docgraph pro routing --learn             # learn cost-aware tier routing per doc type
+    docgraph pro routing --doc-type policy   # recommended tier
+    docgraph pro drift                       # recent verified-rate vs historical baseline
+    docgraph pro review-queue                # lowest-confidence facts worth human review
+
+- **Evaluation history**: every `pro evaluate` run records strict/relaxed P/R/F1, latency and
+  config to `pro_evaluations`, so accuracy/cost trends are queryable. `GET /evaluations`.
+- **Champion/challenger promotion**: `pro promote` installs a challenger as champion **only
+  if** it beats the champion on relaxed F1 **and** stays within `--latency-budget`× (default
+  1.2) the champion's latency — no silent regression. Audited and reversible.
+  `GET /champion` · `POST /promote`.
+- **Cost-aware routing**: `pro routing --learn` learns, per document type, which cascade tier
+  gives the best accuracy-per-cost from recorded metrics; the cascade then skips cheap tiers
+  that history shows will only escalate (and only when those tiers were actually measured).
+  `GET /routing` · `POST /routing/learn`.
+- **Drift monitoring**: `pro drift` compares recent verified-rate / confidence against the
+  historical baseline and raises an audited alert on degradation. `GET /drift`.
+- **Active learning**: `pro review-queue` surfaces the lowest-confidence visible facts most
+  worth human review. `GET /review-queue`.
+
+> **Honest caveat:** correction quality is bounded by judge quality — a small (3B) judge can
+> false-negative a valid fact. The recovery loop is built in: the verdict is logged as
+> feedback, and a human can re-accept the fact (append-only), which Phase 2 then learns from.
+
 ## What Pro adds over core
 
 | Area | Core (v0.x) | Pro |
@@ -201,7 +264,10 @@ over SSE and a before/after metrics history.
 | Entities | raw strings | canonical names + alias table + trigram fuzzy resolution + manual merge |
 | Confidence | — | transparent heuristic score per fact (evidence coverage, ontology, dates) |
 | Analytics | GraphML export | PageRank, Louvain communities, shortest paths, neighborhoods, JSON/GraphML |
-| Interfaces | CLI + MCP (3 tools) | CLI + REST API + MCP (12 tools) |
+| Interfaces | CLI + MCP (3 tools) | CLI + REST API + MCP (12 tools) + live dashboard |
+| Formats | Markdown / text | PDF / DOCX / PPTX / XLSX / HTML / email / scans (docling) |
+| Extraction | single LLM pass | cascading regex → GLiNER → small LLM → judge-gated big LLM; accuracy metrics + refinement |
+| Self-improvement | — | verification + feedback, learned aliases / few-shot, champion promotion + routing + drift + review queue |
 | Speed | sequential LLM calls, no cache | global thread pool, sha256 incremental skip, batched writes, embedding cache |
 
 ## Bitemporal model (append-only)
@@ -258,6 +324,22 @@ configured for core (`DOCGRAPH_BASE_URL` / `DOCGRAPH_API_KEY`, model
 | `DOCGRAPH_PRO_EMBED_BATCH` | `64` | embedding batch size |
 | `DOCGRAPH_PRO_RESOLVE_THRESHOLD` | `0.85` | trigram auto-merge threshold |
 | `DOCGRAPH_PRO_POOL_MAX` | `16` | connection pool ceiling |
+| `DOCGRAPH_PRO_LLM_TIMEOUT` | `240` | per-call LLM timeout (s); hung generations fail the doc |
+| `DOCGRAPH_PRO_PATH_MAP` | _(empty)_ | `host/prefix=container/prefix;…` cross-filesystem path mapping |
+| `DOCGRAPH_PRO_TIERED` | `1` | simple regex-first tier (used when cascade is off) |
+| `DOCGRAPH_PRO_TIER_THRESHOLD` | `0.7` | regex-tier quality score to accept vs escalate |
+| `DOCGRAPH_PRO_CASCADE` | `1` | full regex → ML → LLM cascade |
+| `DOCGRAPH_PRO_CASCADE_ML` | `1` | include the GLiNER ML tier |
+| `DOCGRAPH_PRO_CASCADE_THRESHOLD` | `0.7` | quality score a cheap tier must clear to win |
+| `DOCGRAPH_PRO_GLINER_MODEL` | `gliner-community/gliner_small-v2.5` | GLiNER zero-shot NER model |
+| `DOCGRAPH_PRO_BIG_MODEL` | _(empty)_ | big-LLM tier model; empty = disabled (enable on prod compute) |
+| `DOCGRAPH_PRO_BIG_THRESHOLD` | `0.7` | judge verified-rate below which the big tier runs |
+| `DOCGRAPH_PRO_JUDGE_SAMPLE` | `6` | facts sampled for the small→big judge gate |
+| `DOCGRAPH_PRO_VERIFY` | `1` | verification stage on ingest (self-correction) |
+| `DOCGRAPH_PRO_VERIFY_SAMPLE` | `8` | facts sampled for ingest verification |
+
+Workers also read the core endpoint vars: `DOCGRAPH_BASE_URL`, `DOCGRAPH_MODEL`,
+`DOCGRAPH_API_KEY` (any OpenAI-compatible server — vLLM, llama-server, Ollama, Azure).
 
 ## Live team dashboard
 
@@ -277,14 +359,63 @@ watches the same live view:
   created — verbatim evidence, confidence, validity intervals, supersession links.
 - Run-history selector, replay for late joiners, auto-reconnect, follow-latest mode.
 
+Everything is **grouped and summarised with drill-down**: active pipelines collapse into
+per-run groups with stage chips you can expand; re-processed documents group likewise with
+a before → after detail view.
+
+**Ops console** — act without leaving the dashboard:
+
+- **Inline actions**: accept / reject any fact, approve / reject borderline aliases, retry a
+  dead-letter item, refine a document's accuracy — all append-only.
+- **Documents table**: filter, sort and paginate across the whole store.
+- **Dead-letter panel**: failed documents with the preserved error and one-click re-queue.
+- **Alias review queue**: borderline entity matches awaiting a decision.
+- **Performance**: a throughput sparkline (docs/min, last 60 min) and per-stage p50 / p95
+  latency from `pro_stage_times`.
+- **Document drawer**: accuracy metrics with history, an explicit before → after refinement
+  comparison, and a **Refine accuracy** button with live SSE progress.
+
 ## REST API
 
-`GET /health` · `GET /search?q=&as_of=&known_at=&limit=&mode=` · `GET /history?term=` ·
-`GET /facts/{id}/history` · `GET /documents` · `GET /documents/{id}/graph` ·
-`GET /entities` · `GET /analytics/{pagerank,communities,paths,neighbors}` ·
-`POST /facts/{id}/correct` · `POST /facts/{id}/review` · `POST /ingest` ·
-`GET /audit` · `GET /dashboard` · `GET /events` (SSE) · `GET /runs` ·
+FastAPI (`docgraph pro serve-api`), the same surface the dashboard uses.
+
+**Search & history** — `GET /health` · `GET /search?q=&as_of=&known_at=&limit=&mode=` ·
+`GET /history?term=` · `GET /facts/{id}/history`
+
+**Documents & entities** — `GET /documents` · `GET /documents/{id}/graph` ·
+`GET /documents/{id}/metrics` · `GET /entities` · `GET /reprocessed`
+
+**Governance (append-only)** — `POST /facts/{id}/correct` · `POST /facts/{id}/review` ·
+`GET /aliases` · `POST /aliases/{alias}/approve` · `POST /aliases/{alias}/reject` ·
+`GET /contradictions` · `GET /feedback` · `GET /audit`
+
+**Ingest, queue & fleet** — `POST /ingest` · `POST /enqueue` · `GET /queue/stats` ·
+`GET /queue/dead` · `POST /queue/{id}/retry` · `GET /workers` · `GET /runs` ·
 `GET /runs/{id}/events`
+
+**Analytics** — `GET /analytics/{pagerank,communities,paths,neighbors}`
+
+**Accuracy & self-improvement** — `POST /documents/{id}/refine` ·
+`GET /metrics/throughput` · `GET /metrics/stages` · `GET /evaluations` · `GET /champion` ·
+`POST /promote` · `GET /routing` · `POST /routing/learn` · `GET /drift` · `GET /review-queue`
+
+**Dashboard & live stream** — `GET /dashboard` · `GET /events` (SSE, `Last-Event-ID` replay)
+
+## CLI at a glance
+
+`docgraph pro <command>` (or `docgraph-pro <command>`):
+
+| Group | Commands |
+|---|---|
+| Store | `migrate` · `reindex` · `bench` · `audit` |
+| Ingest & scale | `ingest` · `enqueue` · `worker` · `queue` · `corpus` |
+| Query | `search` · `history` · `entities` · `analytics` · `export` |
+| Governance | `correct` · `review` · `merge` · `aliases` · `alias-approve` · `alias-reject` |
+| Accuracy | `evaluate` · `metrics` · `reprocessed` · `refine` |
+| Self-correction | `contradictions` · `feedback` |
+| Self-learning | `learn` · `export-training` |
+| Self-improvement | `evaluations` · `promote` · `champion` · `routing` · `drift` · `review-queue` |
+| Serve | `serve-api` · `serve-mcp` |
 
 ## Development
 
