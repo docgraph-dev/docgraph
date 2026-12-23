@@ -389,6 +389,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "ORDER BY canonical",
                 (names,),
             ).fetchall()
+            counts = db.corroboration_counts(c)
         return {
             "document": {
                 "id": doc[0], "title": doc[1], "doc_type": doc[2], "path": doc[3],
@@ -401,10 +402,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                  "valid_from": vf.isoformat() if vf else None,
                  "valid_to": vt.isoformat() if vt else None,
                  "confidence": conf, "status": st, "supersedes": sup,
+                 "corroboration": counts.get(i, 0),
                  "recorded_at": rec.isoformat()}
                 for i, s, p, o, ev, vf, vt, conf, st, sup, rec in facts
             ],
         }
+
+    @app.get("/corroboration")
+    def corroboration(limit: int = 100):
+        with conn() as c:
+            return db.corroboration_list(c, limit)
 
     @app.get("/events")
     async def event_stream(request: Request, after_id: int = 0):

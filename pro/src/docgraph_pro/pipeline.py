@@ -26,7 +26,7 @@ from . import cascade, chunking, confidence, db, evidence, resolve, tiered
 from .config import Settings
 from .embeddings import Embedder, embed_cached, get_embedder, text_sha
 from .events import EventEmitter
-from .ontology import Ontology
+from .ontology import Ontology, predicate_type
 
 SUFFIXES = {".md", ".txt", ".pdf", ".docx", ".html", ".htm", ".eml", ".pptx", ".xlsx"}
 
@@ -548,9 +548,11 @@ def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emi
             if key in seen:
                 continue
             seen.add(key)
+            etype = types.get(resolve.norm_name(r.subject), "Concept")
+            if etype == "Concept":
+                etype = predicate_type(r.predicate, "subject")
             subject, _, created = resolve.resolve_entity(
-                conn, r.subject, types.get(resolve.norm_name(r.subject), "Concept"),
-                settings.resolve_threshold,
+                conn, r.subject, etype, settings.resolve_threshold,
             )
             ent_new += int(created)
             object_ = resolve.resolve_object(conn, r.object, settings.resolve_threshold)

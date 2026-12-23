@@ -255,6 +255,28 @@ def test_regex_extract_expanded_relations():
         assert evidence.passes_gate(r.subject, r.object, r.evidence, nch)
 
 
+def test_predicate_type_inference():
+    from docgraph_pro.ontology import predicate_type
+    from docgraph_pro.tiered import regex_extract
+
+    assert predicate_type("treats", "subject") == "Treatment"
+    assert predicate_type("treats", "object") == "Disease"
+    assert predicate_type("located_in", "object") == "Location"
+    assert predicate_type("unknown_pred") == "Concept"
+    x, _ = regex_extract("Aspirin treats headache.")
+    types = {e.name: e.type for e in x.entities}
+    assert types.get("Aspirin") == "Treatment"
+
+
+def test_corroborated_confidence_boost():
+    from docgraph_pro.confidence import corroborated_confidence
+
+    assert corroborated_confidence(0.7, 0) == 0.7
+    assert corroborated_confidence(0.7, 1) > 0.7
+    assert corroborated_confidence(0.7, 4) > corroborated_confidence(0.7, 1)
+    assert corroborated_confidence(0.99, 100) <= 1.0
+
+
 def test_tier_assess_accept_and_escalate():
     from docgraph_pro.tiered import extract_tier1
 

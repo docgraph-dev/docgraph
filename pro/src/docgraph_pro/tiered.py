@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from docgraph.models import ChunkExtraction, Entity, Relation
 
 from . import evidence
+from .ontology import predicate_type
 
 # (predicate, compiled pattern). Subject/object captured; evidence = full sentence.
 PATTERNS = [
@@ -93,7 +94,7 @@ def regex_extract(md: str) -> tuple[ChunkExtraction, int]:
                 continue
             ev = sent if sent.endswith((".", "!", "?")) else sent + "."
             relations.append(Relation(subject=subj, predicate=pred, object=obj, evidence=ev))
-            entities.setdefault(subj, Entity(name=subj, type="Concept"))
+            entities.setdefault(subj, Entity(name=subj, type=predicate_type(pred, "subject")))
     return ChunkExtraction(entities=list(entities.values()), relations=relations), proposed
 
 

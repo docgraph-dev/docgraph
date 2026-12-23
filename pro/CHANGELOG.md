@@ -166,5 +166,17 @@
   Verification now targets the least-confident facts first. Contradictions are
   conservatively auto-resolved (keep newer valid_from / clearly higher confidence,
   reject the other append-only; ambiguous pairs stay open for humans).
+- Knowledge-graph quality & trust: cross-document **corroboration** — agreeing
+  triples (same normalized subject/predicate/object) from different documents are
+  linked (`pro_corroboration`, detected on ingest like contradictions); the earliest
+  fact is canonical and supporting sources boost its *effective* confidence
+  (`corroborated_confidence`, conservative √n boost) without mutating fact rows
+  (append-only). `pro corroboration [--learn]` · `GET /corroboration`; the document
+  graph and impact review queue expose the support count. **Literal/entity
+  separation** — value leaves (quantities/dates that are not graph participants)
+  attach to their subject as attributes instead of becoming nodes, so PageRank /
+  communities run over true entities. **Consistent entity typing** — predicate
+  context (`ontology.PREDICATE_TYPES`) infers subject/object types (e.g. `treats` →
+  Treatment/Disease) in the regex tier and write path instead of blanket `Concept`.
 - Tests: 9 pure unit + Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.

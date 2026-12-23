@@ -289,6 +289,16 @@ CREATE TABLE IF NOT EXISTS pro_conf_calibration (
     accept_rate REAL,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+CREATE TABLE IF NOT EXISTS pro_corroboration (
+    id BIGSERIAL PRIMARY KEY,
+    fact_id BIGINT NOT NULL REFERENCES pro_facts(id),
+    doc_id TEXT NOT NULL,
+    evidence TEXT NOT NULL,
+    recorded_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (fact_id, doc_id, evidence)
+);
+CREATE INDEX IF NOT EXISTS idx_corroboration_fact ON pro_corroboration (fact_id);
 """
 
 # Effective status at known_at: latest review wins, else the fact's own status.
@@ -585,7 +595,7 @@ def truncate_all(conn: Connection) -> None:
         "pro_queue, pro_jobs, pro_workers, pro_doc_metrics, pro_stage_times, "
         "pro_feedback, pro_contradictions, pro_learned_aliases, pro_examples, "
         "pro_evaluations, pro_champions, pro_routing, pro_ml_routing, "
-        "pro_conf_calibration RESTART IDENTITY CASCADE"
+        "pro_conf_calibration, pro_corroboration RESTART IDENTITY CASCADE"
     )
     conn.commit()
 
@@ -848,3 +858,62 @@ def contradictions_list(conn, open_only: bool = True, limit: int = 100) -> list[
          "resolved_at": r.isoformat() if r else None, "resolution": res}
         for i, at, fa, fb, s, p, oa, ob, d, r, res in rows
     ]
+
+
+def detect_corroboration(conn, doc_id: str | None = None) -> list[dict]:
+    """Link agreeing facts (same normalized subject/predicate/object) across
+    documents. The earliest fact is canonical; other sources' evidence is recorded
+    as corroboration of it. Fact rows are never mutated or removed (append-only);
+    the support count boosts effective confidence downstream. When doc_id is given,
+    only groups involving that document are processed."""
+    from .metrics import triple_key
+    from .ontology import Ontology
+
+    ont = Ontology.load()
+    p = defaults(conn, None, None)
+    rows = conn.execute(
+        f"{CHAIN_CTE} SELECT {FACT_COLUMNS} FROM pro_facts f {VISIBILITY}", p
+    ).fetchall()
+    groups: dict[tuple, list] = {}
+    for r in rows:
+        fid, did, subj, pred, obj, ev = r[0], r[1], r[2], r[3], r[4], r[5]
+        groups.setdefault(triple_key(subj, pred, obj, ont), []).append((fid, did, ev))
+    new = []
+    for members in groups.values():
+        docs = {did for _, did, _ in members}
+        if len(docs) < 2 or (doc_id and doc_id not in docs):
+            continue
+        canonical = min(members, key=lambda m: m[0])
+        cfid = canonical[0]
+        for fid, did, ev in members:
+            if fid == cfid:
+                continue
+            ins = conn.execute(
+                "INSERT INTO pro_corroboration(fact_id, doc_id, evidence) VALUES (%s,%s,%s) "
+                "ON CONFLICT (fact_id, doc_id, evidence) DO NOTHING RETURNING id",
+                (cfid, did, ev),
+            ).fetchone()
+            if ins:
+                new.append({"fact_id": cfid, "doc_id": did, "supporting_fact": fid})
+    if new:
+        audit(conn, "corroboration", {"new_links": len(new)}, "graph")
+    return new
+
+
+def corroboration_counts(conn) -> dict[int, int]:
+    rows = conn.execute(
+        "SELECT fact_id, count(*) FROM pro_corroboration GROUP BY fact_id"
+    ).fetchall()
+    return {fid: n for fid, n in rows}
+
+
+def corroboration_list(conn, limit: int = 100) -> list[dict]:
+    rows = conn.execute(
+        "SELECT c.fact_id, f.subject, f.predicate, f.object, count(*) AS sources "
+        "FROM pro_corroboration c JOIN pro_facts f ON f.id = c.fact_id "
+        "GROUP BY c.fact_id, f.subject, f.predicate, f.object "
+        "ORDER BY sources DESC, c.fact_id LIMIT %s",
+        (limit,),
+    ).fetchall()
+    return [{"fact_id": fid, "subject": s, "predicate": p, "object": o, "sources": n}
+            for fid, s, p, o, n in rows]

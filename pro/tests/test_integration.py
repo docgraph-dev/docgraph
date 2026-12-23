@@ -193,6 +193,14 @@ def test_analytics(conn, settings, docs, embedder, fake_llm):
 
 def test_export_json_and_graphml(conn, settings, docs, embedder, fake_llm, tmp_path):
     _ingest(conn, settings, docs, embedder, fake_llm)
+    doc_id = conn.execute("SELECT id FROM pro_documents LIMIT 1").fetchone()[0]
+    # an entity-entity relation (the entitled_to object is a literal value leaf)
+    conn.execute(
+        "INSERT INTO pro_facts (doc_id, subject, predicate, object, evidence, status) "
+        "VALUES (%s, 'Staff', 'references', 'Leave Policy', 'Staff refer to Leave Policy.', 'candidate')",
+        (doc_id,),
+    )
+    conn.commit()
     j = tmp_path / "g.json"
     g = tmp_path / "g.graphml"
     assert analytics.export_json(conn, str(j), as_of="2026-06-01") >= 1

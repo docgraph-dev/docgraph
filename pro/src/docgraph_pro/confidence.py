@@ -117,3 +117,14 @@ def apply_calibration(conf: float, cal: list[dict]) -> float:
     b = min(int(conf * len(cal)), len(cal) - 1)
     rate = cal[b]["accept_rate"]
     return rate if rate is not None else conf
+
+
+def corroborated_confidence(base: float, n_sources: int) -> float:
+    """Effective confidence given independent corroboration. The stored fact
+    confidence is never mutated (append-only); this computes a conservative boost
+    that grows with the square root of the number of supporting sources."""
+    import math
+
+    if n_sources <= 0:
+        return base
+    return min(1.0, round(base + 0.05 * math.sqrt(n_sources), 3))

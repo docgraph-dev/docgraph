@@ -1,11 +1,21 @@
-"""Graph analytics over the temporally-visible fact graph (networkx)."""
+"""Graph analytics over the temporally-visible fact graph (networkx).
+
+Objects are classified as entities or literals: a literal value (a quantity /
+date / measure that is not itself a graph participant) is attached to its subject
+as an attribute rather than becoming a node, so centrality and communities run
+over true entities instead of being skewed by value leaves.
+"""
 
 import json
+import re
 
 import networkx as nx
 
 from . import db
+from .resolve import norm_name
 from .search import _rows_to_hits
+
+_VALUE_LEAF = re.compile(r"^\s*(\d|([0-9]{4}-[0-9]{2}-[0-9]{2}))")
 
 
 def visible_facts(conn, as_of: str | None = None, known_at: str | None = None):
@@ -16,17 +26,36 @@ def visible_facts(conn, as_of: str | None = None, known_at: str | None = None):
     return _rows_to_hits(rows)
 
 
+def entity_names(conn) -> set[str]:
+    """Normalized names of all known entities (canonical + aliases)."""
+    names = {norm_name(r[0]) for r in conn.execute("SELECT canonical FROM pro_entities")}
+    names |= {norm_name(r[0]) for r in conn.execute("SELECT alias FROM pro_aliases")}
+    return names
+
+
 def build_graph(conn, as_of: str | None = None, known_at: str | None = None) -> nx.MultiDiGraph:
+    facts = visible_facts(conn, as_of, known_at)
+    names = entity_names(conn)
+    subjects = {norm_name(h.subject) for h in facts}
     g = nx.MultiDiGraph()
-    for h in visible_facts(conn, as_of, known_at):
+    for h in facts:
         g.add_node(h.subject, kind="Entity")
-        g.add_node(h.object, kind="EntityOrLiteral")
-        g.add_edge(
-            h.subject, h.object, key=h.id, predicate=h.predicate,
-            evidence=h.evidence, source=h.doc_id, fact_id=h.id,
-            confidence=h.confidence,
-            valid_from=h.valid_from, valid_to=h.valid_to,
-        )
+        obj_n = norm_name(h.object)
+        # an object is an entity node if it is a known entity, participates as a
+        # subject elsewhere, or is not a bare value leaf; otherwise it is a literal
+        is_entity = (obj_n in names) or (obj_n in subjects) or not _VALUE_LEAF.match(h.object)
+        if is_entity:
+            g.add_node(h.object, kind="Entity")
+            g.add_edge(
+                h.subject, h.object, key=h.id, predicate=h.predicate,
+                evidence=h.evidence, source=h.doc_id, fact_id=h.id,
+                confidence=h.confidence,
+                valid_from=h.valid_from, valid_to=h.valid_to,
+            )
+        else:
+            g.nodes[h.subject].setdefault("literals", []).append(
+                {"predicate": h.predicate, "object": h.object, "fact_id": h.id}
+            )
     return g
 
 
@@ -119,6 +148,14 @@ def export_json(conn, out: str, as_of=None, known_at=None) -> int:
 
 def export_graphml(conn, out: str, as_of=None, known_at=None) -> int:
     g = build_graph(conn, as_of, known_at)
+    # GraphML only supports scalar attribute values; serialize lists/dicts (e.g.
+    # the literal attributes attached to entity nodes) to JSON strings.
+    for _, d in g.nodes(data=True):
+        for k, v in list(d.items()):
+            if isinstance(v, (list, dict)):
+                d[k] = json.dumps(v, ensure_ascii=False)
+            elif v is None:
+                d[k] = ""
     for _, _, d in g.edges(data=True):
         for k, v in list(d.items()):
             if v is None:

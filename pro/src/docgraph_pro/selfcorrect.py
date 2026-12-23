@@ -167,4 +167,6 @@ def verify_and_detect(conn, doc_id: str, llm, ontology: Ontology, settings,
         db.audit(conn, "contradictions", {"doc_id": doc_id, "new": len(new_contras)},
                  "auto-verify")
     resolved = resolve_contradictions(conn, doc_id=doc_id)
-    return {"verified_rate": rate, "contradictions": new_contras, "resolved": resolved}
+    corroborated = db.detect_corroboration(conn, doc_id)
+    return {"verified_rate": rate, "contradictions": new_contras, "resolved": resolved,
+            "corroborated": corroborated}

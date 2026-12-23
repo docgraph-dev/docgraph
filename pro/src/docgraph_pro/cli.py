@@ -575,6 +575,30 @@ def contradictions(ctx: typer.Context, all: bool = typer.Option(False, "--all"),
 
 
 @app.command()
+def corroboration(ctx: typer.Context, limit: int = typer.Option(50, "--limit"),
+                  learn: bool = typer.Option(False, "--learn",
+                      help="Run cross-document corroboration detection first"),
+                  as_json: bool = typer.Option(False, "--json")):
+    """Facts corroborated by multiple documents (agreeing triples, linked sources)."""
+    from . import db
+
+    with db.connection(_settings(ctx)) as conn:
+        if learn:
+            new = db.detect_corroboration(conn)
+            conn.commit()
+            if not as_json:
+                print(f"linked {len(new)} new corroborating source(s)")
+        rows = db.corroboration_list(conn, limit)
+    if as_json:
+        print(jsonlib.dumps(rows, indent=2))
+        return
+    for r in rows:
+        print(f"#{r['fact_id']} {r['subject']} —{r['predicate']}→ {r['object']}  "
+              f"({r['sources']} supporting source(s))")
+    print(f"{len(rows)} corroborated fact(s)")
+
+
+@app.command()
 def feedback(ctx: typer.Context, limit: int = typer.Option(50, "--limit"),
              as_json: bool = typer.Option(False, "--json")):
     """Correction feedback log (human + judge verdicts) — the self-learning fuel."""

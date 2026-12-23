@@ -199,3 +199,53 @@ def test_selfcorrect_api(conn, settings, doc, embedder, monkeypatch):
     with TestClient(app) as client:
         assert client.get("/contradictions").json()
         assert isinstance(client.get("/feedback").json(), list)
+
+
+def _doc_fact(conn, doc_id, subject, predicate, object_, evidence, conf=0.7):
+    conn.execute(
+        "INSERT INTO pro_documents(id, sha256, title) VALUES (%s,%s,'T') "
+        "ON CONFLICT (id) DO NOTHING", (doc_id, "sha-" + doc_id)
+    )
+    return conn.execute(
+        "INSERT INTO pro_facts(doc_id, subject, predicate, object, evidence, status, confidence) "
+        "VALUES (%s,%s,%s,%s,%s,'candidate',%s) RETURNING id",
+        (doc_id, subject, predicate, object_, evidence, conf),
+    ).fetchone()[0]
+
+
+def test_corroboration_links_agreeing_facts(conn, settings):
+    f1 = _doc_fact(conn, "d1", "Staff", "entitled_to", "25 days", "ev one")
+    f2 = _doc_fact(conn, "d2", "Staff", "entitled_to", "25 days", "ev two")
+    conn.commit()
+    new = db.detect_corroboration(conn)
+    conn.commit()
+    assert len(new) == 1
+    canonical = min(f1, f2)
+    assert new[0]["fact_id"] == canonical
+    counts = db.corroboration_counts(conn)
+    assert counts.get(canonical) == 1
+    listed = db.corroboration_list(conn)
+    assert listed and listed[0]["sources"] == 1
+    # detecting again is idempotent
+    assert db.detect_corroboration(conn) == []
+
+
+def test_corroboration_ignores_conflicting_objects(conn, settings):
+    _doc_fact(conn, "d1", "Staff", "entitled_to", "25 days", "ev one")
+    _doc_fact(conn, "d2", "Staff", "entitled_to", "27 days", "ev two")
+    conn.commit()
+    assert db.detect_corroboration(conn) == []
+    assert db.corroboration_counts(conn) == {}
+
+
+def test_literal_objects_are_not_graph_nodes(conn, settings):
+    from docgraph_pro import analytics
+
+    _doc_fact(conn, "d1", "Staff", "entitled_to", "25 days", "Staff get 25 days.")
+    _doc_fact(conn, "d1", "Staff", "references", "Leave Policy", "Staff see Leave Policy.")
+    conn.commit()
+    g = analytics.build_graph(conn)
+    assert "Staff" in g.nodes and "Leave Policy" in g.nodes
+    assert "25 days" not in g.nodes  # value leaf -> attribute, not a node
+    lits = g.nodes["Staff"].get("literals", [])
+    assert any(lit["object"] == "25 days" for lit in lits)

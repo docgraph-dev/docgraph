@@ -269,6 +269,19 @@ correction, and measures/promotes better configurations — all append-only and 
 > false-negative a valid fact. The recovery loop is built in: the verdict is logged as
 > feedback, and a human can re-accept the fact (append-only), which Phase 2 then learns from.
 
+## Knowledge-graph quality
+
+- **Cross-document corroboration** — agreeing triples from different documents are linked
+  (`pro_corroboration`, detected on ingest). The earliest fact is canonical; supporting
+  sources boost its *effective* confidence (conservative √n) without mutating fact rows.
+  `pro corroboration [--learn]` · `GET /corroboration`; support counts show in the document
+  graph and the impact review queue.
+- **Literals vs entities** — value leaves (quantities/dates that aren't graph participants)
+  attach to their subject as attributes rather than becoming nodes, so PageRank and
+  communities run over true entities instead of being skewed by values.
+- **Consistent entity typing** — predicate context infers types (`treats` → Treatment/Disease,
+  `located_in` → …/Location) in the regex tier and write path, not blanket `Concept`.
+
 ## What Pro adds over core
 
 | Area | Core (v0.x) | Pro |

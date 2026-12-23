@@ -48,6 +48,39 @@ ALIASES = {
 }
 
 
+# Predicate -> (subject_type, object_type): infer entity types from relation
+# context so the graph is consistently typed even when extraction says "Concept".
+PREDICATE_TYPES = {
+    "requires": ("Concept", "Requirement"),
+    "applies_to": ("Policy", "Concept"),
+    "issued_by": ("Policy", "Organisation"),
+    "supersedes": ("Policy", "Policy"),
+    "references": ("Concept", "Concept"),
+    "entitled_to": ("Person", "Requirement"),
+    "treats": ("Treatment", "Disease"),
+    "causes": ("Concept", "Outcome"),
+    "associated_with": ("Concept", "Concept"),
+    "measured_in": ("Concept", "Concept"),
+    "approved_by": ("Concept", "Person"),
+    "carried_into": ("Concept", "Concept"),
+    "increases_to": ("Concept", "Concept"),
+    "decreases_to": ("Concept", "Concept"),
+    "part_of": ("Concept", "Concept"),
+    "located_in": ("Concept", "Location"),
+    "authored_by": ("Concept", "Person"),
+    "published_in": ("Concept", "Organisation"),
+    "effective_from": ("Policy", "Concept"),
+    "reports": ("Concept", "Outcome"),
+}
+
+
+def predicate_type(predicate: str, role: str = "subject") -> str:
+    pair = PREDICATE_TYPES.get(predicate)
+    if not pair:
+        return "Concept"
+    return pair[0] if role == "subject" else pair[1]
+
+
 def _yaml_list(text: str, key: str) -> tuple[str, ...]:
     m = re.search(rf"{key}:\s*\[([^\]]*)\]", text)
     if not m:

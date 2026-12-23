@@ -307,6 +307,7 @@ def review_queue(conn, limit: int = 50, impact: bool = False) -> list[dict]:
     from . import analytics, confidence
 
     cal = confidence.calibration_map(conn)
+    counts = db.corroboration_counts(conn)
     g = analytics.build_graph(conn)
     simple = nx.DiGraph()
     for u, v in g.edges():
@@ -316,9 +317,12 @@ def review_queue(conn, limit: int = 50, impact: bool = False) -> list[dict]:
     maxc = max(cent.values()) if cent else 0.0
     out = []
     for h in hits:
-        conf = confidence.apply_calibration(h.confidence, cal)
+        n_src = counts.get(h.id, 0)
+        base = confidence.corroborated_confidence(h.confidence, n_src)
+        conf = confidence.apply_calibration(base, cal)
         imp = (max(cent.get(h.subject, 0.0), cent.get(h.object, 0.0)) / maxc) if maxc else 0.0
         d = h.as_dict()
+        d["corroboration"] = n_src
         d["calibrated_confidence"] = round(conf, 3)
         d["impact"] = round(imp, 3)
         d["urgency"] = round((1 - conf) * (0.5 + 0.5 * imp), 3)
