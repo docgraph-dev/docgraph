@@ -28,6 +28,8 @@ class Settings:
     big_model: str = ""  # empty = big-LLM tier disabled (enable on production compute)
     big_threshold: float = 0.7
     judge_sample: int = 6
+    verify_on_ingest: bool = True
+    verify_sample: int = 8
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -51,4 +53,6 @@ class Settings:
             big_model=os.getenv("DOCGRAPH_PRO_BIG_MODEL", ""),
             big_threshold=float(os.getenv("DOCGRAPH_PRO_BIG_THRESHOLD", "0.7")),
             judge_sample=int(os.getenv("DOCGRAPH_PRO_JUDGE_SAMPLE", "6")),
+            verify_on_ingest=os.getenv("DOCGRAPH_PRO_VERIFY", "1") not in ("0", "false", "no"),
+            verify_sample=int(os.getenv("DOCGRAPH_PRO_VERIFY_SAMPLE", "8")),
         )

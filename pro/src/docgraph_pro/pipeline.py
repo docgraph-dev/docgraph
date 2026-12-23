@@ -465,6 +465,23 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
             )
             emit("failed", doc_id, str(p), reason=str(e), stage_failed="write",
                  seconds=secs)
+
+    # Phase 1 self-correction: verify facts + detect contradictions (append-only)
+    if settings.verify_on_ingest:
+        from . import selfcorrect
+
+        for r in reports:
+            if r.status != "ingested" or not r.facts:
+                continue
+            res = selfcorrect.verify_and_detect(conn, r.doc_id, llm, ontology, settings, run_id)
+            if res["verified_rate"] is not None:
+                db.record_doc_metrics(
+                    conn, r.doc_id, "verify", 0, 0, [], [], r.facts, ["judge"],
+                    verified_rate=res["verified_rate"],
+                )
+            conn.commit()
+            emit("verified", r.doc_id, r.path, verified_rate=res["verified_rate"],
+                 contradictions=len(res["contradictions"]))
     return reports
 
 

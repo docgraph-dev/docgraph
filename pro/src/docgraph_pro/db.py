@@ -192,6 +192,34 @@ CREATE TABLE IF NOT EXISTS pro_stage_times (
     at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_stage_times ON pro_stage_times (stage, at DESC);
+
+CREATE TABLE IF NOT EXISTS pro_feedback (
+    id BIGSERIAL PRIMARY KEY,
+    at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    doc_id TEXT,
+    fact_id BIGINT,
+    source TEXT NOT NULL,
+    subject TEXT, predicate TEXT, object TEXT, evidence TEXT,
+    verdict TEXT NOT NULL,
+    corrected_predicate TEXT,
+    corrected_object TEXT,
+    reason TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_feedback_doc ON pro_feedback (doc_id, id DESC);
+
+CREATE TABLE IF NOT EXISTS pro_contradictions (
+    id BIGSERIAL PRIMARY KEY,
+    detected_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    fact_a BIGINT NOT NULL,
+    fact_b BIGINT NOT NULL,
+    subject TEXT, predicate TEXT,
+    object_a TEXT, object_b TEXT,
+    doc_id TEXT,
+    resolved_at TIMESTAMPTZ,
+    resolution TEXT,
+    UNIQUE (fact_a, fact_b)
+);
+CREATE INDEX IF NOT EXISTS idx_contradictions_open ON pro_contradictions (resolved_at, detected_at DESC);
 """
 
 # Effective status at known_at: latest review wins, else the fact's own status.
@@ -474,8 +502,8 @@ def truncate_all(conn: Connection) -> None:
     conn.execute(
         "TRUNCATE pro_fact_vectors, pro_reviews, pro_audit, pro_embeddings, "
         "pro_aliases, pro_facts, pro_entities, pro_documents, pro_settings, pro_events, "
-        "pro_queue, pro_jobs, pro_workers, pro_doc_metrics, pro_stage_times "
-        "RESTART IDENTITY CASCADE"
+        "pro_queue, pro_jobs, pro_workers, pro_doc_metrics, pro_stage_times, "
+        "pro_feedback, pro_contradictions RESTART IDENTITY CASCADE"
     )
     conn.commit()
 
@@ -654,3 +682,87 @@ def retry_item(conn, queue_id: int) -> bool:
         (queue_id,),
     ).fetchone()
     return row is not None
+
+
+def record_feedback(conn, doc_id, fact_id, source: str, subject: str, predicate: str,
+                    object_: str, evidence: str, verdict: str,
+                    corrected_predicate=None, corrected_object=None, reason="") -> None:
+    conn.execute(
+        "INSERT INTO pro_feedback(doc_id, fact_id, source, subject, predicate, object, "
+        "evidence, verdict, corrected_predicate, corrected_object, reason) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        (doc_id, fact_id, source, subject, predicate, object_, evidence, verdict,
+         corrected_predicate, corrected_object, reason),
+    )
+
+
+def feedback_list(conn, limit: int = 100) -> list[dict]:
+    rows = conn.execute(
+        "SELECT id, at, doc_id, fact_id, source, subject, predicate, object, verdict, "
+        "corrected_predicate, corrected_object, reason FROM pro_feedback "
+        "ORDER BY id DESC LIMIT %s",
+        (limit,),
+    ).fetchall()
+    return [
+        {"id": i, "at": at.isoformat(), "doc_id": d, "fact_id": f, "source": s,
+         "subject": su, "predicate": p, "object": o, "verdict": v,
+         "corrected_predicate": cp, "corrected_object": co, "reason": r}
+        for i, at, d, f, s, su, p, o, v, cp, co, r in rows
+    ]
+
+
+def detect_contradictions(conn, doc_id: str | None = None) -> list[dict]:
+    """Visible facts sharing (subject, predicate) but differing in object are
+    contradictions. Returns newly recorded pairs (deduplicated)."""
+    p = defaults(conn, None, None)
+    scope = "AND f.doc_id = %(doc_id)s" if doc_id else ""
+    rows = conn.execute(
+        f"""
+        {CHAIN_CTE}
+        SELECT {FACT_COLUMNS}
+        FROM pro_facts f {VISIBILITY} {scope}
+        """,
+        {**p, "doc_id": doc_id},
+    ).fetchall()
+    groups: dict[tuple, list] = {}
+    for r in rows:
+        fid, _doc, subj, pred, obj = r[0], r[1], r[2], r[3], r[4]
+        groups.setdefault((subj.strip().lower(), pred), []).append((fid, obj, _doc))
+    new = []
+    for (subj, pred), members in groups.items():
+        objs = {o for _, o, _ in members}
+        if len(objs) < 2:
+            continue
+        for i in range(len(members)):
+            for j in range(i + 1, len(members)):
+                a, oa, da = members[i]
+                b, ob, _ = members[j]
+                if oa == ob:
+                    continue
+                lo, hi = min(a, b), max(a, b)
+                ins = conn.execute(
+                    "INSERT INTO pro_contradictions(fact_a, fact_b, subject, predicate, "
+                    "object_a, object_b, doc_id) VALUES (%s,%s,%s,%s,%s,%s,%s) "
+                    "ON CONFLICT (fact_a, fact_b) DO NOTHING RETURNING id",
+                    (lo, hi, subj, pred, oa if a == lo else ob, ob if a == lo else oa, da),
+                ).fetchone()
+                if ins:
+                    new.append({"id": ins[0], "fact_a": lo, "fact_b": hi,
+                                "subject": subj, "predicate": pred})
+    return new
+
+
+def contradictions_list(conn, open_only: bool = True, limit: int = 100) -> list[dict]:
+    where = "WHERE resolved_at IS NULL" if open_only else ""
+    rows = conn.execute(
+        f"SELECT id, detected_at, fact_a, fact_b, subject, predicate, object_a, object_b, "
+        f"doc_id, resolved_at, resolution FROM pro_contradictions {where} "
+        f"ORDER BY id DESC LIMIT %s",
+        (limit,),
+    ).fetchall()
+    return [
+        {"id": i, "detected_at": at.isoformat(), "fact_a": fa, "fact_b": fb,
+         "subject": s, "predicate": p, "object_a": oa, "object_b": ob, "doc_id": d,
+         "resolved_at": r.isoformat() if r else None, "resolution": res}
+        for i, at, fa, fb, s, p, oa, ob, d, r, res in rows
+    ]

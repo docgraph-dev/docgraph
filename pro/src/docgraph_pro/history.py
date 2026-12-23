@@ -74,10 +74,14 @@ def review_fact(
 ) -> None:
     if action not in ("accepted", "rejected"):
         raise SystemExit("action must be 'accepted' or 'rejected'")
-    get_fact(conn, fact_id)
+    fact = get_fact(conn, fact_id)
     conn.execute(
         "INSERT INTO pro_reviews(fact_id, action, reason, reviewer) VALUES (%s,%s,%s,%s)",
         (fact_id, action, reason, reviewer),
+    )
+    db.record_feedback(
+        conn, fact[1], fact_id, "human", fact[2], fact[3], fact[4], fact[5],
+        action, reason=reason,
     )
     db.audit(conn, "review", {"fact_id": fact_id, "action": action, "reason": reason}, reviewer)
     conn.commit()

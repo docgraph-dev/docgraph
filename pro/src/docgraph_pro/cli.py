@@ -557,6 +557,44 @@ def reprocessed(ctx: typer.Context, as_json: bool = typer.Option(False, "--json"
 
 
 @app.command()
+def contradictions(ctx: typer.Context, all: bool = typer.Option(False, "--all"),
+                   as_json: bool = typer.Option(False, "--json")):
+    """Detected fact contradictions (same subject+predicate, conflicting objects)."""
+    from . import db
+
+    with db.connection(_settings(ctx)) as conn:
+        rows = db.contradictions_list(conn, open_only=not all)
+    if as_json:
+        print(jsonlib.dumps(rows, indent=2))
+        return
+    for r in rows:
+        state = "resolved" if r["resolved_at"] else "open"
+        print(f"[bold]#{r['id']}[/] [{state}] {r['subject']} —{r['predicate']}→ "
+              f"{r['object_a']}  vs  {r['object_b']}  (facts {r['fact_a']}/{r['fact_b']})")
+    print(f"{len(rows)} contradiction(s)")
+
+
+@app.command()
+def feedback(ctx: typer.Context, limit: int = typer.Option(50, "--limit"),
+             as_json: bool = typer.Option(False, "--json")):
+    """Correction feedback log (human + judge verdicts) — the self-learning fuel."""
+    from . import db
+
+    with db.connection(_settings(ctx)) as conn:
+        rows = db.feedback_list(conn, limit)
+    if as_json:
+        print(jsonlib.dumps(rows, indent=2))
+        return
+    for r in rows:
+        corr = ""
+        if r["corrected_predicate"]:
+            corr = f" → {r['corrected_predicate']}"
+        print(f"{r['source']:11s} {r['verdict']:8s} {r['subject']} —{r['predicate']}→ "
+              f"{r['object']}{corr}  ({r['reason'] or ''})")
+    print(f"{len(rows)} feedback record(s)")
+
+
+@app.command()
 def evaluate(
     ctx: typer.Context,
     live: bool = typer.Option(False, "--live", help="Real LLM extraction (uses DOCGRAPH_* config)"),

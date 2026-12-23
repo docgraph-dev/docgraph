@@ -51,7 +51,7 @@ def settings():
     # tiered=False/cascade=False keep the deterministic LLM path for pipeline
     # tests; production defaults to the cascade, covered by dedicated tests
     return Settings(dsn=TEST_DSN, embed_provider="local", concurrency=4,
-                    tiered=False, cascade=False)
+                    tiered=False, cascade=False, verify_on_ingest=False)
 
 
 @pytest.fixture

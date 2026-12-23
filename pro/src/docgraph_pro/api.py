@@ -270,6 +270,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         with conn() as c:
             return db.stage_percentiles(c, minutes)
 
+    @app.get("/contradictions")
+    def contradictions(open_only: bool = True, limit: int = 100):
+        with conn() as c:
+            return db.contradictions_list(c, open_only, limit)
+
+    @app.get("/feedback")
+    def feedback(limit: int = 100):
+        with conn() as c:
+            return db.feedback_list(c, limit)
+
     @app.post("/documents/{doc_id}/refine")
     async def doc_refine(doc_id: str, methods: str = "standard,fine,verify", min_votes: int = 2):
         from starlette.concurrency import run_in_threadpool

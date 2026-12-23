@@ -96,5 +96,11 @@
   (docs/min) and per-stage p50/p95 latency from `pro_stage_times`. New endpoints:
   `/queue/dead`, `/queue/{id}/retry`, `/aliases` (+approve/reject),
   `/metrics/throughput`, `/metrics/stages`.
+- Self-correction (Phase 1): standard verification stage on ingest
+  (`DOCGRAPH_PRO_VERIFY`, sampled entailment judge) quarantines unentailed facts
+  with append-only reviews; contradiction detection (`pro_contradictions`,
+  same subject+predicate with conflicting objects); correction feedback store
+  (`pro_feedback`) capturing every human + judge verdict as labeled learning data.
+  `pro contradictions` / `pro feedback` CLI; `/contradictions` / `/feedback` API.
 - Tests: 9 pure unit + 14 Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.
