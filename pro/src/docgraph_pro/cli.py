@@ -768,23 +768,35 @@ def routing(ctx: typer.Context, learn: bool = typer.Option(False, "--learn"),
     from . import db, improve
 
     with db.connection(_settings(ctx)) as conn:
-        rows = improve.learn_routing(conn) if learn else []
-        if not rows:
+        if learn:
+            rows = improve.learn_routing(conn)
+            ml_rows = improve.learn_ml_routing(conn)
+        else:
             rows = [dict(r) for r in conn.execute(
                 "SELECT doc_type, tier, accuracy, cost_s, n FROM pro_routing "
                 "ORDER BY doc_type, accuracy DESC"
             ).fetchall()]
+            ml_rows = improve.ml_routing_list(conn)
         recommended = improve.routing_for(conn, doc_type) if doc_type else None
+        ml_skip = improve.skip_ml(conn, doc_type) if doc_type else None
     if as_json:
-        print(jsonlib.dumps({"routing": rows, "doc_type": doc_type,
-                             "recommended": recommended}, indent=2))
+        print(jsonlib.dumps({"routing": rows, "ml_routing": ml_rows,
+                             "doc_type": doc_type, "recommended": recommended,
+                             "skip_ml": ml_skip}, indent=2))
         return
     for r in rows:
         print(f"{r['doc_type']:12s} {r['tier']:10s} acc {r['accuracy'] or 0:.3f}  "
               f"cost {r['cost_s'] or 0:7.2f}s  n={r['n']}")
+    if ml_rows:
+        print("ML (GLiNER) tier — skipped where it rarely wins:")
+        for m in ml_rows:
+            wr = f"{m['win_rate']:.2f}" if m["win_rate"] is not None else "—"
+            print(f"  {m['doc_type']:20s} win {wr}  tried {m['tried']}  "
+                  f"{'SKIP' if m['skip'] else 'run'}")
     if doc_type:
-        print(f"recommended tier for {doc_type}: {recommended or 'no data'}")
-    if not rows:
+        print(f"recommended tier for {doc_type}: {recommended or 'no data'}"
+              + (f" · skip ML: {ml_skip}" if ml_skip is not None else ""))
+    if not rows and not ml_rows:
         print("no routing data — ingest documents then run `pro routing --learn`")
 
 

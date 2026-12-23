@@ -278,6 +278,51 @@
     </table>
     <div class="empty" id="alias-empty">No pending alias reviews.</div>
   </div>
+
+  <div class="perf-grid" style="margin-top:16px">
+    <div class="tablewrap perf-card">
+      <div class="perf-title">Champion configuration — promoted best</div>
+      <div id="champion-card"><div class="stage">no champion yet</div></div>
+    </div>
+    <div class="tablewrap perf-card">
+      <div class="perf-title">Drift monitor — recent verified-rate vs baseline</div>
+      <div id="drift-card"><div class="stage">no metrics yet</div></div>
+    </div>
+  </div>
+
+  <div class="tablewrap" style="margin-top:16px">
+    <div class="perf-title" style="padding:10px 14px 0">Evaluation history — relaxed vs strict F1 over time</div>
+    <div id="eval-chart" style="padding:6px 14px"></div>
+    <table>
+      <caption>Evaluations — promote a challenger to champion (must beat F1 and stay within the latency budget)</caption>
+      <thead><tr><th>Eval</th><th>Model</th><th>Strict F1</th><th>Relaxed F1</th>
+        <th>Latency</th><th>Docs</th><th>When</th><th>Action</th></tr></thead>
+      <tbody id="eval-rows"></tbody>
+    </table>
+    <div class="empty" id="eval-empty">No evaluations yet — run <code>docgraph pro evaluate --live</code>.</div>
+  </div>
+
+  <div class="tablewrap" style="margin-top:16px">
+    <div class="controls">
+      <span class="stage" style="font-weight:600">Cost-aware tier routing — best accuracy-per-cost per document type</span>
+      <span class="pager"><button id="routing-learn" class="act run">Learn routing</button></span>
+    </div>
+    <table>
+      <thead><tr><th>Document type</th><th>Tier</th><th>Accuracy</th><th>Cost</th><th>Docs</th></tr></thead>
+      <tbody id="routing-rows"></tbody>
+    </table>
+    <div class="empty" id="routing-empty">No routing data — ingest documents, then Learn routing.</div>
+    <div id="ml-routing" style="padding:8px 14px"></div>
+  </div>
+
+  <div class="tablewrap" style="margin-top:16px">
+    <table>
+      <caption>Active-learning review queue — lowest-confidence facts most worth human review</caption>
+      <thead><tr><th>Fact</th><th>Confidence</th><th>Evidence</th><th>Document</th><th>Action</th></tr></thead>
+      <tbody id="rq-rows"></tbody>
+    </table>
+    <div class="empty" id="rq-empty">No facts queued for review.</div>
+  </div>
 </main>
 
 <aside id="drawer" aria-label="Document detail">
@@ -301,6 +346,7 @@ let docs = new Map(), models = {}, runStart = null, runEnd = null, totalFiles = 
 let lastId = 0, clockOffset = 0, openDoc = null;
 let runState = new Map();
 let reprocData = [], reprocGroup = null;
+let champion = null;
 const PAGE_SIZE = 25;
 let docFilter = "", docStatus = "", docSort = "time", docPage = 0;
 
@@ -1055,6 +1101,189 @@ async function pollAliases() {
   } catch (_) { /* best-effort */ }
 }
 
+function renderChampion(c) {
+  champion = c;
+  const el = $("champion-card");
+  if (!c) {
+    el.innerHTML = "<div class='stage'>no champion yet — run <code>pro evaluate</code> then <code>pro promote</code></div>";
+    return;
+  }
+  el.innerHTML = "<div class='meta'>" +
+    "<span>model</span><b>" + esc(c.model) + "</b>" +
+    "<span>relaxed F1</span><b class='ok'>" + (c.relaxed_f1 != null ? c.relaxed_f1.toFixed(3) : "—") + "</b>" +
+    "<span>latency</span><b>" + (c.latency_s != null ? c.latency_s.toFixed(1) + "s" : "—") + "</b>" +
+    "<span>eval</span><b>#" + c.eval_id + "</b>" +
+    "<span>since</span><b>" + esc(fmtT(c.at)) + "</b></div>" +
+    "<div style='margin-top:8px'><span class='badge done'>champion</span></div>";
+}
+
+function renderDrift(d) {
+  const el = $("drift-card");
+  if (!d || !d.baseline_n) { el.innerHTML = "<div class='stage'>no metrics yet</div>"; return; }
+  const pct = (v) => v == null ? "—" : Math.round(v * 100) + "%";
+  let h = d.degraded
+    ? "<div style='margin-bottom:8px'><span class='badge failed'>DEGRADED</span> <span class='bad'>verified-rate dropped " +
+      (d.verified_drop != null ? Math.round(d.verified_drop * 100) + "%" : "") + "</span></div>"
+    : "<div style='margin-bottom:8px'><span class='badge done'>stable</span></div>";
+  h += "<div class='meta'>" +
+    "<span>recent verified</span><b>" + pct(d.recent_verified) + " <span class='stage'>(n=" + d.recent_n + ")</span></b>" +
+    "<span>baseline verified</span><b>" + pct(d.baseline_verified) + " <span class='stage'>(n=" + d.baseline_n + ")</span></b>" +
+    "<span>recent conf</span><b>" + (d.recent_conf != null ? d.recent_conf.toFixed(2) : "—") + "</b>" +
+    "<span>baseline conf</span><b>" + (d.baseline_conf != null ? d.baseline_conf.toFixed(2) : "—") + "</b></div>";
+  el.innerHTML = h;
+}
+
+function evalChart(evals) {
+  const data = evals.slice().reverse(); // chronological (oldest -> newest)
+  if (!data.length) return "";
+  const W = 560, H = 130, L = 34, R = 78, T = 16, B = 22;
+  const n = data.length;
+  const x = (i) => L + (n === 1 ? (W - L - R) / 2 : (i / (n - 1)) * (W - L - R));
+  const y = (v) => T + (1 - (v == null ? 0 : v)) * (H - T - B);
+  const line = (sel) => data.map((e, i) => x(i).toFixed(1) + "," + y(sel(e)).toFixed(1)).join(" ");
+  const grid = [0, 0.5, 1].map((v) =>
+    "<line x1='" + L + "' y1='" + y(v).toFixed(1) + "' x2='" + (W - R) + "' y2='" + y(v).toFixed(1) + "' stroke='#e2e8f0'/>" +
+    "<text x='" + (L - 6) + "' y='" + (y(v) + 3).toFixed(1) + "' font-size='9' fill='#94a3b8' text-anchor='end'>" + v.toFixed(1) + "</text>"
+  ).join("");
+  let marks = "";
+  data.forEach((e, i) => {
+    if (champion && champion.eval_id === e.id)
+      marks += "<circle cx='" + x(i).toFixed(1) + "' cy='" + y(e.relaxed_f1).toFixed(1) + "' r='5' fill='#166534'/>" +
+        "<text x='" + x(i).toFixed(1) + "' y='" + (y(e.relaxed_f1) - 8).toFixed(1) + "' font-size='9' fill='#166534' text-anchor='middle'>champion</text>";
+  });
+  const last = data[n - 1];
+  let yr = y(last.relaxed_f1), ys = y(last.strict_f1);
+  if (Math.abs(yr - ys) < 12) ys = yr + 12;
+  const labels =
+    "<text x='" + (W - R + 6) + "' y='" + (yr + 3).toFixed(1) + "' font-size='10' fill='#1d4ed8'>relaxed " +
+      (last.relaxed_f1 != null ? last.relaxed_f1.toFixed(2) : "—") + "</text>" +
+    "<text x='" + (W - R + 6) + "' y='" + (ys + 3).toFixed(1) + "' font-size='10' fill='#64748b'>strict " +
+      (last.strict_f1 != null ? last.strict_f1.toFixed(2) : "—") + "</text>";
+  return "<svg viewBox='0 0 " + W + " " + H + "' width='100%' height='" + H + "' role='img' " +
+    "aria-label='evaluation F1 trend, " + n + " runs'>" + grid +
+    "<polyline points='" + line((e) => e.strict_f1) + "' fill='none' stroke='#94a3b8' stroke-width='1.5' stroke-dasharray='4 3'/>" +
+    "<polyline points='" + line((e) => e.relaxed_f1) + "' fill='none' stroke='#1d4ed8' stroke-width='2'/>" +
+    data.map((e, i) => "<circle cx='" + x(i).toFixed(1) + "' cy='" + y(e.relaxed_f1).toFixed(1) + "' r='2.5' fill='#1d4ed8'/>").join("") +
+    marks + labels +
+    "<text x='" + L + "' y='" + (H - 6) + "' font-size='9' fill='#94a3b8'>#" + data[0].id + "</text>" +
+    "<text x='" + (W - R) + "' y='" + (H - 6) + "' font-size='9' fill='#94a3b8' text-anchor='end'>#" + last.id + " (latest)</text>" +
+    "</svg>";
+}
+
+function renderEvaluations(evals) {
+  $("eval-chart").innerHTML = evalChart(evals);
+  const tb = $("eval-rows");
+  tb.innerHTML = "";
+  $("eval-empty").hidden = evals.length > 0;
+  for (const e of evals) {
+    const isChamp = champion && champion.eval_id === e.id;
+    const tr = document.createElement("tr");
+    tr.innerHTML =
+      "<td class='facts'>#" + e.id + (isChamp ? " <span class='badge done'>champion</span>" : "") + "</td>" +
+      "<td><div class='doc'>" + esc(e.model) + "</div></td>" +
+      "<td class='time'>" + (e.strict_f1 != null ? e.strict_f1.toFixed(3) : "—") + "</td>" +
+      "<td class='time ok'>" + (e.relaxed_f1 != null ? e.relaxed_f1.toFixed(3) : "—") + "</td>" +
+      "<td class='time'>" + (e.latency_s != null ? e.latency_s.toFixed(1) + "s" : "—") + "</td>" +
+      "<td class='facts'>" + e.n_docs + "</td>" +
+      "<td class='time'>" + fmtT(e.at) + "</td>" +
+      "<td>" + (isChamp ? "" : "<button class='act run'>promote</button>") + "</td>";
+    const btn = tr.querySelector("button");
+    if (btn) btn.addEventListener("click", async () => {
+      btn.disabled = true; btn.textContent = "promoting…";
+      try {
+        const r = await fetch("/promote", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ eval_id: e.id }),
+        });
+        const res = await r.json();
+        if (res.promoted) { pollImprove(); }
+        else { btn.disabled = false; btn.textContent = "gate blocked"; btn.title = res.reason || ""; }
+      } catch (_) { btn.disabled = false; btn.textContent = "promote"; }
+    });
+    tb.appendChild(tr);
+  }
+}
+
+function renderRouting(data) {
+  const rows = (data && data.routing) || [];
+  const tb = $("routing-rows");
+  tb.innerHTML = "";
+  $("routing-empty").hidden = rows.length > 0;
+  for (const r of rows) {
+    const cheap = r.tier === "regex" || r.tier === "gliner";
+    const tr = document.createElement("tr");
+    tr.innerHTML =
+      "<td><div class='doc'>" + esc(r.doc_type) + "</div></td>" +
+      "<td><span class='badge " + (cheap ? "done" : "running") + "'>" + esc(r.tier) + "</span></td>" +
+      "<td class='time'>" + (r.accuracy != null ? Math.round(r.accuracy * 100) + "%" : "—") + "</td>" +
+      "<td class='time'>" + (r.cost_s != null ? r.cost_s.toFixed(2) + "s" : "—") + "</td>" +
+      "<td class='facts'>" + r.n + "</td>";
+    tb.appendChild(tr);
+  }
+  const ml = (data && data.ml_routing) || [];
+  const skipped = ml.filter((m) => m.skip);
+  $("ml-routing").innerHTML = skipped.length
+    ? "<div class='perf-title' style='margin:4px 0'>ML (GLiNER) tier skipped — rarely wins for these types</div>" +
+      skipped.map((m) => "<span class='chip' style='margin:2px'>" + esc(m.doc_type) +
+        " <b>win " + (m.win_rate != null ? Math.round(m.win_rate * 100) + "%" : "—") +
+        "</b> · n=" + m.tried + "</span>").join(" ")
+    : "";
+}
+
+function renderReviewQueue(rows) {
+  const tb = $("rq-rows");
+  tb.innerHTML = "";
+  $("rq-empty").hidden = rows.length > 0;
+  for (const f of rows) {
+    const tr = document.createElement("tr");
+    tr.innerHTML =
+      "<td><div class='doc' style='cursor:pointer'>" + esc(f.subject) +
+        " <span style='color:var(--run);font-weight:600'>—" + esc(f.predicate) + "→</span> " + esc(f.object) + "</div></td>" +
+      "<td class='conf'>" + Number(f.confidence).toFixed(2) + "</td>" +
+      "<td><span class='path' style='max-width:260px' title='" + esc(f.evidence) + "'>" + esc(f.evidence) + "</span></td>" +
+      "<td><span class='path'>" + esc(f.document || "") + "</span></td>" +
+      "<td><button class='act ok'>accept</button> <button class='act bad'>reject</button></td>";
+    tr.querySelector(".doc").addEventListener("click", () => { if (f.document) openDrawer(f.document); });
+    const [ok, no] = tr.querySelectorAll("button");
+    const act = async (action, btn) => {
+      btn.disabled = true;
+      try {
+        await fetch("/facts/" + f.id + "/review", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action, reason: "review queue", reviewer: "dashboard" }),
+        });
+        btn.textContent = action === "accepted" ? "accepted ✓" : "rejected ✓";
+        pollImprove();
+      } catch (_) { btn.disabled = false; }
+    };
+    ok.addEventListener("click", () => act("accepted", ok));
+    no.addEventListener("click", () => act("rejected", no));
+    tb.appendChild(tr);
+  }
+}
+
+async function pollImprove() {
+  try {
+    const [ch, dr, ev, ro, rq] = await Promise.all([
+      fetch("/champion"), fetch("/drift?audit=false"), fetch("/evaluations"),
+      fetch("/routing"), fetch("/review-queue?limit=25"),
+    ]);
+    if (ch.ok) renderChampion(await ch.json());
+    if (dr.ok) renderDrift(await dr.json());
+    if (ev.ok) renderEvaluations(await ev.json());
+    if (ro.ok) renderRouting(await ro.json());
+    if (rq.ok) renderReviewQueue(await rq.json());
+  } catch (_) { /* best-effort */ }
+}
+
+$("routing-learn").addEventListener("click", async () => {
+  const b = $("routing-learn");
+  b.disabled = true; b.textContent = "learning…";
+  try { await fetch("/routing/learn", { method: "POST" }); await pollImprove(); }
+  catch (_) { /* best-effort */ }
+  b.disabled = false; b.textContent = "Learn routing";
+});
+
 $("doc-search").addEventListener("input", (e) => { docFilter = e.target.value; docPage = 0; renderRows(); });
 $("doc-status").addEventListener("change", (e) => { docStatus = e.target.value; docPage = 0; renderRows(); });
 $("doc-sort").addEventListener("change", (e) => { docSort = e.target.value; renderRows(); });
@@ -1083,6 +1312,8 @@ $("doc-next").addEventListener("click", () => { docPage++; renderRows(); });
   setInterval(pollDead, 6000);
   pollAliases();
   setInterval(pollAliases, 8000);
+  pollImprove();
+  setInterval(pollImprove, 8000);
 })();
 </script>
 </body>

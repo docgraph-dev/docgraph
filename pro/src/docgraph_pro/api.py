@@ -311,18 +311,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "ORDER BY doc_type, accuracy DESC"
                 ).fetchall()
             ]
+            ml = improve.ml_routing_list(c)
             rec = improve.routing_for(c, doc_type) if doc_type else None
-        return {"routing": rows, "doc_type": doc_type, "recommended": rec}
+            ml_skip = improve.skip_ml(c, doc_type) if doc_type else None
+        return {"routing": rows, "ml_routing": ml, "doc_type": doc_type,
+                "recommended": rec, "skip_ml": ml_skip}
 
     @app.post("/routing/learn")
     def routing_learn():
         with conn() as c:
-            return improve.learn_routing(c)
+            return {"routing": improve.learn_routing(c),
+                    "ml_routing": improve.learn_ml_routing(c)}
 
     @app.get("/drift")
-    def drift(minutes: int = 120):
+    def drift(minutes: int = 120, audit: bool = True):
         with conn() as c:
-            report = improve.drift_report(c, minutes)
+            report = improve.drift_report(c, minutes, audit=audit)
             c.commit()
         return report
 

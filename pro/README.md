@@ -243,6 +243,9 @@ correction, and measures/promotes better configurations — all append-only and 
 - **Cost-aware routing**: `pro routing --learn` learns, per document type, which cascade tier
   gives the best accuracy-per-cost from recorded metrics; the cascade then skips cheap tiers
   that history shows will only escalate (and only when those tiers were actually measured).
+  It also learns whether the **GLiNER ML tier** is worth running: when its win-rate (wins vs
+  escalations) is low for a document type, the cascade bypasses it — regex still runs, then
+  straight to the LLM — avoiding costly ML overhead that rarely helps (e.g. medical prose).
   `GET /routing` · `POST /routing/learn`.
 - **Drift monitoring**: `pro drift` compares recent verified-rate / confidence against the
   historical baseline and raises an audited alert on degradation. `GET /drift`.
@@ -374,6 +377,9 @@ a before → after detail view.
   latency from `pro_stage_times`.
 - **Document drawer**: accuracy metrics with history, an explicit before → after refinement
   comparison, and a **Refine accuracy** button with live SSE progress.
+- **Self-improvement panels**: champion card, drift monitor (stable / DEGRADED), an
+  evaluation-history F1 trend chart with inline **promote**, a cost-aware routing table with
+  **Learn routing**, and an active-learning review queue with accept / reject.
 
 ## REST API
 

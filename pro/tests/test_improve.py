@@ -194,3 +194,71 @@ def test_review_queue_orders_by_confidence(conn):
     queue = improve.review_queue(conn, limit=10)
     assert [q["object"] for q in queue] == ["low", "mid", "high"]
     assert queue[0]["confidence"] == 0.3
+
+
+def _ml_metric(conn, doc_id, tier, escalated):
+    conn.execute(
+        "INSERT INTO pro_doc_metrics(doc_id, kind, extraction_tier, escalated, facts_final) "
+        "VALUES (%s,'ingest',%s,%s,3)",
+        (doc_id, tier, escalated),
+    )
+
+
+def test_learn_ml_routing_skips_ineffective_tier(conn):
+    _doc(conn, "d1", "medical")
+    _ml_metric(conn, "d1", "gliner", False)          # 1 win
+    for _ in range(4):
+        _ml_metric(conn, "d1", "llm", True)          # 4 escalations
+    conn.commit()
+    rows = improve.learn_ml_routing(conn)
+    r = next(x for x in rows if x["doc_type"] == "medical")
+    assert r["tried"] == 5 and r["won"] == 1
+    assert abs(r["win_rate"] - 0.2) < 1e-6
+    assert r["skip"] is True                          # 0.2 < 0.3 over 5 tries
+    assert improve.skip_ml(conn, "medical") is True
+
+
+def test_learn_ml_routing_keeps_effective_tier(conn):
+    _doc(conn, "d1", "policy")
+    for _ in range(4):
+        _ml_metric(conn, "d1", "gliner", False)      # 4 wins
+    _ml_metric(conn, "d1", "llm", True)              # 1 escalation
+    conn.commit()
+    improve.learn_ml_routing(conn)
+    assert improve.skip_ml(conn, "policy") is False   # 0.8 win rate
+
+
+def test_learn_ml_routing_needs_enough_data(conn):
+    _doc(conn, "d1", "rare")
+    _ml_metric(conn, "d1", "llm", True)
+    _ml_metric(conn, "d1", "llm", True)              # 0 wins, only 2 tries
+    conn.commit()
+    improve.learn_ml_routing(conn)
+    assert improve.skip_ml(conn, "rare") is False     # tried < min_tried
+    assert improve.skip_ml(conn, "unknown") is False  # no data
+
+
+def test_cheap_tiers_skip_ml_bypasses_gliner(monkeypatch):
+    from docgraph.models import ChunkExtraction
+
+    from docgraph_pro import cascade
+    from docgraph_pro.config import Settings
+    from docgraph_pro.ontology import Ontology
+
+    calls = []
+    monkeypatch.setattr(cascade, "gliner_available", lambda: True)
+
+    def fake_gliner(md, ont, model):
+        calls.append(1)
+        return ChunkExtraction(entities=[], relations=[]), 0
+
+    monkeypatch.setattr(cascade, "gliner_extract", fake_gliner)
+    s = Settings(cascade_ml=True)
+    ont = Ontology.load()
+    md = "Some medical prose about melanoma and immune checkpoint inhibitors."
+    # regex fails on this prose; skip_ml must bypass GLiNER entirely
+    assert cascade.cheap_tiers(md, "medical", s, ont, skip_ml=True) is None
+    assert calls == []
+    # without the skip, the ML tier is consulted
+    cascade.cheap_tiers(md, "medical", s, ont, skip_ml=False)
+    assert calls == [1]

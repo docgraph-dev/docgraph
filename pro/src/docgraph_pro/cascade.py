@@ -134,12 +134,16 @@ def gliner_extract(md: str, ontology: Ontology, model_name: str) -> tuple[ChunkE
     return ChunkExtraction(entities=list(entities.values()), relations=relations), proposed
 
 
-def cheap_tiers(md: str, doc_type: str, settings, ontology: Ontology) -> TierOutput | None:
-    """Run regex then GLiNER; return the first accepted tier, else None."""
+def cheap_tiers(md: str, doc_type: str, settings, ontology: Ontology,
+                skip_ml: bool = False) -> TierOutput | None:
+    """Run regex then GLiNER; return the first accepted tier, else None.
+
+    skip_ml bypasses the costly GLiNER step (learned routing: it rarely wins for
+    this doc_type); regex still runs because it is cheap."""
     t1 = tiered.extract_tier1(md, settings.tier_threshold)
     if t1.accepted:
         return TierOutput("regex", t1.extraction, t1.proposed, t1.score, True)
-    if settings.cascade_ml and gliner_available():
+    if settings.cascade_ml and not skip_ml and gliner_available():
         try:
             x, proposed = gliner_extract(md, ontology, settings.gliner_model)
             score = score_extraction(x, proposed, md)

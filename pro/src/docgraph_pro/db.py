@@ -269,6 +269,15 @@ CREATE TABLE IF NOT EXISTS pro_routing (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (doc_type, tier)
 );
+
+CREATE TABLE IF NOT EXISTS pro_ml_routing (
+    doc_type TEXT PRIMARY KEY,
+    win_rate REAL,
+    tried INT NOT NULL DEFAULT 0,
+    won INT NOT NULL DEFAULT 0,
+    skip BOOLEAN NOT NULL DEFAULT FALSE,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 """
 
 # Effective status at known_at: latest review wins, else the fact's own status.
@@ -560,7 +569,7 @@ def truncate_all(conn: Connection) -> None:
         "pro_aliases, pro_facts, pro_entities, pro_documents, pro_settings, pro_events, "
         "pro_queue, pro_jobs, pro_workers, pro_doc_metrics, pro_stage_times, "
         "pro_feedback, pro_contradictions, pro_learned_aliases, pro_examples, "
-        "pro_evaluations, pro_champions, pro_routing RESTART IDENTITY CASCADE"
+        "pro_evaluations, pro_champions, pro_routing, pro_ml_routing RESTART IDENTITY CASCADE"
     )
     conn.commit()
 

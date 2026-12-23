@@ -288,11 +288,17 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
 
     from . import improve
     _route_cache: dict[str, bool] = {}
+    _ml_cache: dict[str, bool] = {}
 
     def skip_cheap(doc_type: str) -> bool:
         if doc_type not in _route_cache:
             _route_cache[doc_type] = improve.skip_cheap_tiers(conn, doc_type)
         return _route_cache[doc_type]
+
+    def skip_ml_for(doc_type: str) -> bool:
+        if doc_type not in _ml_cache:
+            _ml_cache[doc_type] = improve.skip_ml(conn, doc_type)
+        return _ml_cache[doc_type]
 
     with ThreadPoolExecutor(max_workers=settings.concurrency) as pool:
         note("metadata", 0, len(pending))
@@ -345,7 +351,9 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
                     emit("escalated", d, str(p),
                          reason="routing: cheap tiers historically insufficient")
                 else:
-                    ct = cascade.cheap_tiers(md, metas[d].doc_type, settings, ontology)
+                    ml_skip = skip_ml_for(metas[d].doc_type)
+                    ct = cascade.cheap_tiers(md, metas[d].doc_type, settings, ontology,
+                                             skip_ml=ml_skip)
                     if ct:
                         results[d] = [ct.extraction]
                         proposed_per_doc[d] = ct.proposed
@@ -354,10 +362,11 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
                         emit("tier", d, str(p), tier=ct.tier, score=ct.score,
                              accepted=True, relations=len(ct.extraction.relations))
                         continue
+                    reason = ("regex failed; ML tier skipped (routing)" if ml_skip
+                              else "cheap tiers below threshold")
                     tier_info[d] = {"extraction_tier": "llm", "tier1_score": None,
-                                    "escalated": True,
-                                    "reprocess_reason": "cheap tiers below threshold"}
-                    emit("escalated", d, str(p), reason="cheap tiers below threshold")
+                                    "escalated": True, "reprocess_reason": reason}
+                    emit("escalated", d, str(p), reason=reason)
             elif settings.tiered:
                 t1 = tiered.extract_tier1(md, settings.tier_threshold)
                 if t1.accepted:
