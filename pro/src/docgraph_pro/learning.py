@@ -73,19 +73,40 @@ def mine_examples(conn, min_conf: float = 0.8, limit: int = 1000) -> int:
 
 
 def few_shot_examples(conn, doc_type: str | None, k: int = 3) -> list[dict]:
+    """Select few-shot examples preferring predicate diversity.
+
+    Rows arrive highest-confidence first; we take the best example of each
+    distinct predicate before repeating any, so the prompt demonstrates a spread
+    of relation types rather than k copies of the most common one. Remaining
+    slots fill by confidence."""
     rows = conn.execute(
         "SELECT subject, predicate, object, evidence FROM pro_examples "
-        "WHERE doc_type = %s ORDER BY confidence DESC LIMIT %s",
-        (doc_type, k),
+        "WHERE doc_type = %s ORDER BY confidence DESC",
+        (doc_type,),
     ).fetchall()
     if not rows:
         rows = conn.execute(
             "SELECT subject, predicate, object, evidence FROM pro_examples "
-            "ORDER BY confidence DESC LIMIT %s",
-            (k,),
+            "ORDER BY confidence DESC"
         ).fetchall()
+    selected: list[tuple] = []
+    seen_pred: set[str] = set()
+    for row in rows:  # one best example per distinct predicate
+        if row[1] not in seen_pred:
+            selected.append(row)
+            seen_pred.add(row[1])
+        if len(selected) >= k:
+            break
+    if len(selected) < k:  # fill remaining slots by confidence
+        chosen = set(selected)
+        for row in rows:
+            if row not in chosen:
+                selected.append(row)
+                chosen.add(row)
+            if len(selected) >= k:
+                break
     return [{"subject": s, "predicate": p, "object": o, "evidence": ev}
-            for s, p, o, ev in rows]
+            for s, p, o, ev in selected]
 
 
 def build_prompt(doc_type: str, examples: list[dict] | None = None) -> str:
@@ -127,11 +148,13 @@ def export_training(conn, out: str, min_conf: float = 0.8, limit: int = 5000) ->
 
 def learn(conn, min_count: int = 3, min_conf: float = 0.8) -> dict:
     """Run the full mining pass; returns a summary (auditable)."""
-    from . import db
+    from . import confidence, db
 
     aliases = learn_aliases(conn, min_count)
     examples = mine_examples(conn, min_conf)
+    calibration = confidence.learn_calibration(conn)
     db.audit(conn, "learn", {"aliases_promoted": len(aliases), "examples_mined": examples},
              "learner")
     conn.commit()
-    return {"aliases_promoted": aliases, "examples_mined": examples}
+    return {"aliases_promoted": aliases, "examples_mined": examples,
+            "calibration_bins": calibration}

@@ -47,6 +47,23 @@ def test_mine_examples_and_few_shot(conn):
     assert "Learned examples" in prompt and "25 days" in prompt
 
 
+def test_few_shot_prefers_predicate_diversity(conn):
+    conn.execute("INSERT INTO pro_documents(id, sha256, title, doc_type) VALUES ('d1','s1','T','policy')")
+    conn.execute(
+        "INSERT INTO pro_examples(doc_type, subject, predicate, object, evidence, confidence) VALUES "
+        "('policy','Staff','entitled_to','25 days','ev1',0.95),"
+        "('policy','Staff','entitled_to','26 days','ev2',0.94),"
+        "('policy','Staff','entitled_to','27 days','ev3',0.93),"
+        "('policy','Leave','approved_by','manager','ev4',0.85)"
+    )
+    conn.commit()
+    ex = learning.few_shot_examples(conn, "policy", k=3)
+    preds = [e["predicate"] for e in ex]
+    assert len(ex) == 3
+    assert "approved_by" in preds            # diverse despite lower confidence
+    assert preds.count("entitled_to") <= 2   # not three copies of one predicate
+
+
 def test_export_training(conn, tmp_path):
     conn.execute("INSERT INTO pro_documents(id, sha256, title, doc_type) VALUES ('d1','s1','T','policy')")
     conn.execute(

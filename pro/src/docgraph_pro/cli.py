@@ -610,6 +610,9 @@ def learn(ctx: typer.Context, min_count: int = typer.Option(3, "--min-count"),
           f"mined {summary['examples_mined']} few-shot example(s)")
     for a in summary["aliases_promoted"]:
         print(f"  {a['raw']} → {a['canonical']} (×{a['count']})")
+    labeled = sum(b["n"] for b in summary.get("calibration_bins", []))
+    print(f"confidence calibration: {labeled} labeled fact(s) across "
+          f"{len(summary.get('calibration_bins', []))} bin(s)")
 
 
 @app.command(name="export-training")
@@ -828,17 +831,22 @@ def drift(ctx: typer.Context, minutes: int = typer.Option(120, "--minutes"),
 
 @app.command(name="review-queue")
 def review_queue(ctx: typer.Context, limit: int = typer.Option(50, "--limit"),
+                 impact: bool = typer.Option(False, "--impact",
+                     help="Prioritize by calibrated confidence x graph centrality"),
                  as_json: bool = typer.Option(False, "--json")):
-    """Active learning: lowest-confidence visible facts most worth human review."""
+    """Active learning: facts most worth human review (lowest confidence, or
+    --impact for low-confidence facts about central entities)."""
     from . import db, improve
 
     with db.connection(_settings(ctx)) as conn:
-        rows = improve.review_queue(conn, limit)
+        rows = improve.review_queue(conn, limit, impact=impact)
     if as_json:
         print(jsonlib.dumps(rows, indent=2))
         return
     for r in rows:
-        print(f"#{r['id']} conf {r['confidence']:.2f} {r['subject']} —{r['predicate']}→ "
+        extra = (f" urgency {r['urgency']:.2f} (impact {r['impact']:.2f})"
+                 if impact else "")
+        print(f"#{r['id']} conf {r['confidence']:.2f}{extra} {r['subject']} —{r['predicate']}→ "
               f"{r['object']}  ({r['document']})")
     print(f"{len(rows)} fact(s) queued for review")
 

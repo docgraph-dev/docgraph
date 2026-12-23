@@ -233,6 +233,28 @@ def test_regex_extract_policy_relations():
         assert r.evidence in md or r.evidence.rstrip(".") in md
 
 
+def test_regex_extract_expanded_relations():
+    from docgraph_pro import evidence
+    from docgraph_pro.tiered import regex_extract
+
+    md = (
+        "The treatment requires regular blood monitoring. "
+        "This policy applies to all permanent staff. "
+        "The biomarker is part of the diagnostic pathway. "
+        "The clinic is located in central London. "
+        "The dose increases to 40 mg daily. "
+        "The dose decreases to 10 mg daily. "
+        "The study reports improved overall survival."
+    )
+    x, _ = regex_extract(md)
+    preds = {r.predicate for r in x.relations}
+    assert {"requires", "applies_to", "part_of", "located_in",
+            "increases_to", "decreases_to", "reports"} <= preds
+    nch = evidence.norm(md)
+    for r in x.relations:
+        assert evidence.passes_gate(r.subject, r.object, r.evidence, nch)
+
+
 def test_tier_assess_accept_and_escalate():
     from docgraph_pro.tiered import extract_tier1
 

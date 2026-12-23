@@ -146,5 +146,16 @@
   `win_rate_adj` + `upper_bound` for transparency (shown in CLI/API/dashboard).
   `pro routing --learn` / `POST /routing/learn` learn it; `pro routing` /
   `GET /routing` expose `ml_routing` + `skip_ml`.
+- Speed + accuracy pass: expanded the deterministic regex tier from 11 to 18
+  ontology predicates (`requires`, `applies_to`, `part_of`, `located_in`,
+  `increases_to`, `decreases_to`, `reports`) — more relations extracted cheaply
+  and verbatim-evidenced, fewer LLM escalations. Few-shot selection now prefers
+  predicate diversity (best example per relation type before repeating any).
+  Confidence calibration (`pro_conf_calibration`, `pro learn`) maps the heuristic
+  score to empirical acceptance rates from review outcomes. The active-learning
+  review queue gains an opt-in `--impact` mode (`/review-queue?impact=true`) that
+  prioritizes low-confidence facts about central entities (calibrated confidence
+  × PageRank), so corrections that propagate furthest surface first; default
+  polling stays a fast confidence ordering. New `GET /calibration`.
 - Tests: 9 pure unit + Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.

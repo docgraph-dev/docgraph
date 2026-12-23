@@ -298,3 +298,52 @@ def test_cheap_tiers_skip_ml_bypasses_gliner(monkeypatch):
     # without the skip, the ML tier is consulted
     cascade.cheap_tiers(md, "medical", s, ont, skip_ml=False)
     assert calls == [1]
+
+
+def test_learn_calibration(conn):
+    from docgraph_pro import confidence
+
+    _doc(conn, "d1", "policy")
+    for conf, action in [(0.9, "accepted"), (0.9, "accepted"),
+                         (0.3, "rejected"), (0.3, "rejected")]:
+        fid = conn.execute(
+            "INSERT INTO pro_facts(doc_id, subject, predicate, object, evidence, status, confidence) "
+            "VALUES ('d1','S','entitled_to','O','ev','accepted',%s) RETURNING id", (conf,)
+        ).fetchone()[0]
+        conn.execute(
+            "INSERT INTO pro_reviews(fact_id, action, reason, reviewer) VALUES (%s,%s,'t','x')",
+            (fid, action),
+        )
+    conn.commit()
+    bins = confidence.learn_calibration(conn, bins=5)
+    high = next(b for b in bins if b["lo"] <= 0.9 < b["hi"])
+    low = next(b for b in bins if b["lo"] <= 0.3 < b["hi"])
+    assert high["accept_rate"] == 1.0
+    assert low["accept_rate"] == 0.0
+    assert confidence.apply_calibration(0.9, bins) == 1.0
+    assert confidence.apply_calibration(0.3, bins) == 0.0
+    assert confidence.apply_calibration(0.5, bins) == 0.5  # no-data bin -> raw
+    assert confidence.apply_calibration(0.7, []) == 0.7    # no calibration -> raw
+
+
+def test_review_queue_impact_prioritizes_central(conn):
+    _doc(conn, "d1", "policy")
+
+    def fact(s, o, conf):
+        conn.execute(
+            "INSERT INTO pro_facts(doc_id, subject, predicate, object, evidence, status, confidence) "
+            "VALUES ('d1',%s,'references',%s,'ev','accepted',%s)", (s, o, conf))
+
+    for s in ["A", "B", "C", "D"]:
+        fact(s, "Hub", 0.9)        # Hub is central (in-degree 4)
+    fact("Hub", "X", 0.3)          # low-confidence fact about central Hub
+    fact("Leaf", "Y", 0.3)         # low-confidence fact about peripheral Leaf
+    conn.commit()
+    q = improve.review_queue(conn, limit=10, impact=True)
+    objs = [f["object"] for f in q]
+    assert objs.index("X") < objs.index("Y")   # central low-conf ranks first
+    assert "urgency" in q[0] and "impact" in q[0]
+    assert "calibrated_confidence" in q[0]
+    # default mode stays a plain confidence ordering with no impact fields
+    plain = improve.review_queue(conn, limit=10)
+    assert "urgency" not in plain[0]

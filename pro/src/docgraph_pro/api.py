@@ -331,9 +331,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return report
 
     @app.get("/review-queue")
-    def review_queue(limit: int = 50):
+    def review_queue(limit: int = 50, impact: bool = False):
         with conn() as c:
-            return improve.review_queue(c, limit)
+            return improve.review_queue(c, limit, impact=impact)
+
+    @app.get("/calibration")
+    def calibration():
+        from . import confidence
+
+        with conn() as c:
+            return confidence.calibration_map(c)
 
     @app.post("/documents/{doc_id}/refine")
     async def doc_refine(doc_id: str, methods: str = "standard,fine,verify", min_votes: int = 2):

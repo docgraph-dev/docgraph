@@ -145,9 +145,11 @@ Legacy binary formats (`.doc`, `.ppt`, `.xls`) are not supported — save as OOX
 Extraction is a **cascade** — cheap tiers handle most documents, expensive ones
 run only when accuracy justifies:
 
-1. **Deterministic regex** — pattern library (entitlements, approvals, carry-over,
-   supersession, issuance, references, treats/causes/associations, measurements,
-   dates) with verbatim sentence evidence. No model cost.
+1. **Deterministic regex** — pattern library covering 18 ontology predicates
+   (entitlements, approvals, carry-over, supersession, issuance, references,
+   treats/causes/associations, measurements, dates, requires, applies-to, part-of,
+   located-in, increases/decreases-to, reports) with verbatim sentence evidence.
+   No model cost.
 2. **ML: GLiNER zero-shot NER** (`[ml]` extra) — flexible entity types (strong on
    medical terms) + cue-based relations. CPU, no GPU contention.
 3. **Small LLM** — the structured extractor (e.g. Qwen2.5-3B).
@@ -219,7 +221,8 @@ correction, and measures/promotes better configurations — all append-only and 
   `pro_learned_aliases`, consulted **first** during predicate normalization — the ontology
   learns phrasing drift (`requires approval` → `approved_by`).
 - **Dynamic few-shot bank**: high-confidence accepted facts (≥ `--min-conf`) become
-  `pro_examples`, injected into the extraction prompt **by document type**.
+  `pro_examples`, injected into the extraction prompt **by document type**, preferring
+  predicate diversity (a spread of relation types, not repeats of the most common one).
 - **Fine-tuning export**: `export-training` emits verified (evidence → relation) pairs as
   messages-format JSONL for LoRA fine-tuning. Learning is explicit and auditable (`pro audit`).
 
@@ -253,7 +256,10 @@ correction, and measures/promotes better configurations — all append-only and 
 - **Drift monitoring**: `pro drift` compares recent verified-rate / confidence against the
   historical baseline and raises an audited alert on degradation. `GET /drift`.
 - **Active learning**: `pro review-queue` surfaces the lowest-confidence visible facts most
-  worth human review. `GET /review-queue`.
+  worth human review; `--impact` prioritizes low-confidence facts about **central** entities
+  (calibrated confidence × PageRank) so high-leverage corrections surface first.
+  `pro learn` also calibrates confidence to empirical review acceptance rates
+  (`pro_conf_calibration`). `GET /review-queue` · `GET /calibration`.
 
 > **Honest caveat:** correction quality is bounded by judge quality — a small (3B) judge can
 > false-negative a valid fact. The recovery loop is built in: the verdict is logged as

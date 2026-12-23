@@ -41,6 +41,20 @@ PATTERNS = [
         r"(?P<subj>[\w\s'-]{3,60}?)\s+(?:is|are)\s+measured in\s+(?P<obj>[^.]{3,90})", re.I)),
     ("effective_from", re.compile(
         r"effective (?:from|date)[:\s]+(?P<obj>[^\n·]{3,40})", re.I)),
+    ("requires", re.compile(
+        r"(?P<subj>[\w\s'-]{3,60}?)\s+requires\s+(?P<obj>[^.]{3,90})", re.I)),
+    ("applies_to", re.compile(
+        r"(?P<subj>[\w\s'-]{3,60}?)\s+applies to\s+(?P<obj>[^.]{3,90})", re.I)),
+    ("part_of", re.compile(
+        r"(?P<subj>[\w\s'-]{3,60}?)\s+(?:is|are)\s+(?:a\s+)?part of\s+(?P<obj>[^.]{3,90})", re.I)),
+    ("located_in", re.compile(
+        r"(?P<subj>[\w\s'-]{3,60}?)\s+(?:is|are)\s+located in\s+(?P<obj>[^.]{3,90})", re.I)),
+    ("increases_to", re.compile(
+        r"(?P<subj>[\w\s'-]{3,60}?)\s+increases to\s+(?P<obj>\d[^.]{3,90})", re.I)),
+    ("decreases_to", re.compile(
+        r"(?P<subj>[\w\s'-]{3,60}?)\s+decreases to\s+(?P<obj>\d[^.]{3,90})", re.I)),
+    ("reports", re.compile(
+        r"(?P<subj>[\w\s'-]{3,60}?)\s+reports\s+(?P<obj>[^.]{3,90})", re.I)),
 ]
 
 _SENT_SPLIT = re.compile(r"(?<=[.!?])\s+")

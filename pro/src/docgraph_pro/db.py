@@ -280,6 +280,15 @@ CREATE TABLE IF NOT EXISTS pro_ml_routing (
     skip BOOLEAN NOT NULL DEFAULT FALSE,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+CREATE TABLE IF NOT EXISTS pro_conf_calibration (
+    bin INT PRIMARY KEY,
+    lo REAL NOT NULL,
+    hi REAL NOT NULL,
+    n INT NOT NULL DEFAULT 0,
+    accept_rate REAL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 """
 
 # Effective status at known_at: latest review wins, else the fact's own status.
@@ -575,7 +584,8 @@ def truncate_all(conn: Connection) -> None:
         "pro_aliases, pro_facts, pro_entities, pro_documents, pro_settings, pro_events, "
         "pro_queue, pro_jobs, pro_workers, pro_doc_metrics, pro_stage_times, "
         "pro_feedback, pro_contradictions, pro_learned_aliases, pro_examples, "
-        "pro_evaluations, pro_champions, pro_routing, pro_ml_routing RESTART IDENTITY CASCADE"
+        "pro_evaluations, pro_champions, pro_routing, pro_ml_routing, "
+        "pro_conf_calibration RESTART IDENTITY CASCADE"
     )
     conn.commit()
 

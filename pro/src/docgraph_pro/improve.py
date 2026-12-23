@@ -277,9 +277,16 @@ def drift_report(conn, recent_minutes: int = 120, audit: bool = True) -> dict:
             "verified_drop": drift, "degraded": degraded}
 
 
-def review_queue(conn, limit: int = 50) -> list[dict]:
-    """Active learning: lowest-confidence visible facts most worth human review."""
+def review_queue(conn, limit: int = 50, impact: bool = False) -> list[dict]:
+    """Active learning: facts most worth human review.
+
+    Default: lowest-confidence visible facts (fast SQL — used by dashboard polling).
+    impact=True: prioritize by urgency = (1 - calibrated confidence) weighted by the
+    fact's graph centrality (PageRank), so low-confidence facts about central
+    entities — whose corrections propagate furthest — surface first. Heavier
+    (builds the visible graph); intended for on-demand CLI/API use."""
     p = db.defaults(conn, None, None)
+    fetch = limit * 5 if impact else limit
     rows = conn.execute(
         f"""
         {db.CHAIN_CTE}
@@ -287,8 +294,34 @@ def review_queue(conn, limit: int = 50) -> list[dict]:
         FROM pro_facts f {db.VISIBILITY}
         ORDER BY f.confidence ASC, f.id DESC LIMIT %(limit)s
         """,
-        {**p, "limit": limit},
+        {**p, "limit": fetch},
     ).fetchall()
     from .search import _rows_to_hits
 
-    return [h.as_dict() for h in _rows_to_hits(rows)]
+    hits = _rows_to_hits(rows)
+    if not impact:
+        return [h.as_dict() for h in hits]
+
+    import networkx as nx
+
+    from . import analytics, confidence
+
+    cal = confidence.calibration_map(conn)
+    g = analytics.build_graph(conn)
+    simple = nx.DiGraph()
+    for u, v in g.edges():
+        if u != v:
+            simple.add_edge(u, v)
+    cent = nx.pagerank(simple) if simple.number_of_edges() else {}
+    maxc = max(cent.values()) if cent else 0.0
+    out = []
+    for h in hits:
+        conf = confidence.apply_calibration(h.confidence, cal)
+        imp = (max(cent.get(h.subject, 0.0), cent.get(h.object, 0.0)) / maxc) if maxc else 0.0
+        d = h.as_dict()
+        d["calibrated_confidence"] = round(conf, 3)
+        d["impact"] = round(imp, 3)
+        d["urgency"] = round((1 - conf) * (0.5 + 0.5 * imp), 3)
+        out.append(d)
+    out.sort(key=lambda d: d["urgency"], reverse=True)
+    return out[:limit]
