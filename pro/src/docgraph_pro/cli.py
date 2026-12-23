@@ -636,10 +636,12 @@ def evaluate(
     Default: deterministic gate evaluation (no LLM). --live: end-to-end extraction
     with the configured model, measuring the whole pipeline's accuracy.
     """
+    import os
     import tempfile
+    import time
     from pathlib import Path
 
-    from . import chunking, goldcorpus, metrics
+    from . import chunking, db, goldcorpus, improve, metrics
     from .ontology import Ontology
     from .pipeline import _extract_chunk, _make_llm, pro_parse
 
@@ -647,6 +649,7 @@ def evaluate(
     fmts = [f.strip() for f in formats.split(",") if f.strip()]
     llm = _make_llm(_settings(ctx)) if live else None
     per_format: dict[str, metrics.AccuracyReport] = {}
+    t0 = time.perf_counter()
     with tempfile.TemporaryDirectory() as td:
         files = goldcorpus.build(Path(td))
         for fmt in fmts:
@@ -661,8 +664,18 @@ def evaluate(
                 rels = goldcorpus.gate_filter(goldcorpus.noisy_proposals(), md, ont)
             per_format[fmt] = metrics.evaluate(rels, goldcorpus.GOLD, ont)
     overall = metrics.combine(list(per_format.values()))
+    latency = round(time.perf_counter() - t0, 3)
+    model = os.getenv("DOCGRAPH_MODEL", "gate") if live else "gate"
+    with db.connection(_settings(ctx)) as conn:
+        eval_id = improve.record_evaluation(
+            conn, model, overall.as_dict(), latency, len(fmts),
+            config={"mode": "live" if live else "gate", "formats": fmts},
+        )
+        conn.commit()
     payload = {
         "mode": "live" if live else "gate",
+        "eval_id": eval_id,
+        "latency_s": latency,
         "per_format": {f: r.as_dict() for f, r in per_format.items()},
         "overall": overall.as_dict(),
     }
@@ -688,6 +701,133 @@ def evaluate(
         print("[red]false positives:[/]")
         for m in overall.false_positives[:10]:
             print(f"  {m}")
+
+
+@app.command()
+def evaluations(ctx: typer.Context, limit: int = typer.Option(50, "--limit"),
+                as_json: bool = typer.Option(False, "--json")):
+    """Evaluation history: recorded accuracy/latency runs over time."""
+    from . import db, improve
+
+    with db.connection(_settings(ctx)) as conn:
+        rows = improve.evaluations_list(conn, limit)
+    if as_json:
+        print(jsonlib.dumps(rows, indent=2))
+        return
+    for r in rows:
+        print(f"#{r['id']} {r['at'][:19]} {r['model']:20s} "
+              f"strict F1 {r['strict_f1'] or 0:.3f}  relaxed F1 {r['relaxed_f1'] or 0:.3f}  "
+              f"{r['latency_s'] or 0:7.1f}s  n={r['n_docs']}")
+    print(f"{len(rows)} evaluation(s)")
+
+
+@app.command()
+def promote(ctx: typer.Context, eval_id: int = typer.Argument(...),
+            latency_budget: float = typer.Option(1.2, "--latency-budget"),
+            force: bool = typer.Option(False, "--force"),
+            as_json: bool = typer.Option(False, "--json")):
+    """Promote an evaluation to champion iff it beats the champion on relaxed
+    F1 AND stays within latency-budget x champion latency (--force overrides)."""
+    from . import db, improve
+
+    with db.connection(_settings(ctx)) as conn:
+        result = improve.promote(conn, eval_id, latency_budget, force)
+    if as_json:
+        print(jsonlib.dumps(result, indent=2))
+        return
+    if result["promoted"]:
+        print(f"[green]promoted[/] eval #{eval_id} as champion #{result['champion_id']} "
+              f"({result['model']}, relaxed F1 {result['relaxed_f1']})")
+    else:
+        print(f"[yellow]not promoted:[/] {result['reason']}")
+
+
+@app.command()
+def champion(ctx: typer.Context, as_json: bool = typer.Option(False, "--json")):
+    """Show the current champion configuration (best promoted evaluation)."""
+    from . import db, improve
+
+    with db.connection(_settings(ctx)) as conn:
+        champ = improve.current_champion(conn)
+    if as_json:
+        print(jsonlib.dumps(champ, indent=2))
+        return
+    if not champ:
+        print("no champion yet — run `pro evaluate` then `pro promote <eval_id>`")
+        return
+    print(f"champion #{champ['id']} (eval #{champ['eval_id']}) {champ['model']} — "
+          f"relaxed F1 {champ['relaxed_f1'] or 0:.3f}, {champ['latency_s'] or 0:.1f}s, "
+          f"since {champ['at'][:19]}")
+
+
+@app.command()
+def routing(ctx: typer.Context, learn: bool = typer.Option(False, "--learn"),
+            doc_type: Optional[str] = typer.Option(None, "--doc-type"),
+            as_json: bool = typer.Option(False, "--json")):
+    """Cost-aware tier routing learned from recorded per-document metrics."""
+    from . import db, improve
+
+    with db.connection(_settings(ctx)) as conn:
+        rows = improve.learn_routing(conn) if learn else []
+        if not rows:
+            rows = [dict(r) for r in conn.execute(
+                "SELECT doc_type, tier, accuracy, cost_s, n FROM pro_routing "
+                "ORDER BY doc_type, accuracy DESC"
+            ).fetchall()]
+        recommended = improve.routing_for(conn, doc_type) if doc_type else None
+    if as_json:
+        print(jsonlib.dumps({"routing": rows, "doc_type": doc_type,
+                             "recommended": recommended}, indent=2))
+        return
+    for r in rows:
+        print(f"{r['doc_type']:12s} {r['tier']:10s} acc {r['accuracy'] or 0:.3f}  "
+              f"cost {r['cost_s'] or 0:7.2f}s  n={r['n']}")
+    if doc_type:
+        print(f"recommended tier for {doc_type}: {recommended or 'no data'}")
+    if not rows:
+        print("no routing data — ingest documents then run `pro routing --learn`")
+
+
+@app.command()
+def drift(ctx: typer.Context, minutes: int = typer.Option(120, "--minutes"),
+          as_json: bool = typer.Option(False, "--json")):
+    """Drift monitor: recent verified-rate/confidence vs historical baseline."""
+    from . import db, improve
+
+    with db.connection(_settings(ctx)) as conn:
+        report = improve.drift_report(conn, minutes)
+        conn.commit()
+    if as_json:
+        print(jsonlib.dumps(report, indent=2))
+        return
+    def fmt(v):
+        return f"{v:.3f}" if v is not None else "—"
+
+    print(f"recent ({minutes} min, n={report['recent_n']}): verified {fmt(report['recent_verified'])}, "
+          f"conf {fmt(report['recent_conf'])}")
+    print(f"baseline (n={report['baseline_n']}): verified {fmt(report['baseline_verified'])}, "
+          f"conf {fmt(report['baseline_conf'])}")
+    if report["degraded"]:
+        print(f"[red]DEGRADED:[/] verified-rate dropped {report['verified_drop']:.3f} — investigate")
+    else:
+        print("[green]no significant drift[/]")
+
+
+@app.command(name="review-queue")
+def review_queue(ctx: typer.Context, limit: int = typer.Option(50, "--limit"),
+                 as_json: bool = typer.Option(False, "--json")):
+    """Active learning: lowest-confidence visible facts most worth human review."""
+    from . import db, improve
+
+    with db.connection(_settings(ctx)) as conn:
+        rows = improve.review_queue(conn, limit)
+    if as_json:
+        print(jsonlib.dumps(rows, indent=2))
+        return
+    for r in rows:
+        print(f"#{r['id']} conf {r['confidence']:.2f} {r['subject']} —{r['predicate']}→ "
+              f"{r['object']}  ({r['document']})")
+    print(f"{len(rows)} fact(s) queued for review")
 
 
 @app.command()

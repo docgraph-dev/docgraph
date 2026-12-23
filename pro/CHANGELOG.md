@@ -108,5 +108,19 @@
   high-confidence verified facts injected into the extraction prompt by document
   type). `pro export-training` emits verified pairs as instruction-tuning JSONL
   for LoRA fine-tuning. Learning is explicit and auditable.
-- Tests: 9 pure unit + 14 Postgres integration (auto-skip without a reachable store);
+- Self-improvement (Phase 3): every `pro evaluate` run is recorded to
+  `pro_evaluations` (strict/relaxed P/R/F1, latency, config) so accuracy/cost
+  trends are queryable. Champion/challenger promotion (`pro promote`, `pro
+  champion`) installs a new best config only if it beats the champion on relaxed
+  F1 AND stays within a latency budget — no silent regression; promotion is
+  audited and reversible (`--force` overrides). Cost-aware routing (`pro routing
+  --learn`) learns, per document type, which cascade tier gives the best
+  accuracy-per-cost from recorded metrics; the cascade skips cheap tiers that
+  history shows will only escalate (and only when those tiers were actually
+  measured). Drift monitoring (`pro drift`) compares recent verified-rate /
+  confidence against the historical baseline and raises an audited alert on
+  degradation. Active learning (`pro review-queue`) surfaces the lowest-confidence
+  visible facts most worth human review. New API: `/evaluations`, `/champion`,
+  `/promote`, `/routing` (+`/routing/learn`), `/drift`, `/review-queue`.
+- Tests: 9 pure unit + Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.

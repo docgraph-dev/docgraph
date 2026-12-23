@@ -15,7 +15,7 @@ from pydantic import BaseModel
 from sse_starlette.sse import EventSourceResponse
 from starlette.concurrency import run_in_threadpool
 
-from . import analytics, db, events, history, search
+from . import analytics, db, events, history, improve, search
 from .config import Settings
 from .embeddings import get_embedder
 from .events import EventEmitter
@@ -41,6 +41,12 @@ class IngestBody(BaseModel):
     paths: list[str]
     force: bool = False
     recursive: bool = False
+
+
+class PromoteBody(BaseModel):
+    eval_id: int
+    latency_budget: float = 1.2
+    force: bool = False
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -279,6 +285,51 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def feedback(limit: int = 100):
         with conn() as c:
             return db.feedback_list(c, limit)
+
+    @app.get("/evaluations")
+    def evaluations(limit: int = 50):
+        with conn() as c:
+            return improve.evaluations_list(c, limit)
+
+    @app.get("/champion")
+    def champion():
+        with conn() as c:
+            return improve.current_champion(c)
+
+    @app.post("/promote")
+    def promote(body: PromoteBody):
+        with conn() as c:
+            return improve.promote(c, body.eval_id, body.latency_budget, body.force)
+
+    @app.get("/routing")
+    def routing(doc_type: str | None = None):
+        with conn() as c:
+            rows = [
+                {"doc_type": dt, "tier": t, "accuracy": a, "cost_s": cs, "n": n}
+                for dt, t, a, cs, n in c.execute(
+                    "SELECT doc_type, tier, accuracy, cost_s, n FROM pro_routing "
+                    "ORDER BY doc_type, accuracy DESC"
+                ).fetchall()
+            ]
+            rec = improve.routing_for(c, doc_type) if doc_type else None
+        return {"routing": rows, "doc_type": doc_type, "recommended": rec}
+
+    @app.post("/routing/learn")
+    def routing_learn():
+        with conn() as c:
+            return improve.learn_routing(c)
+
+    @app.get("/drift")
+    def drift(minutes: int = 120):
+        with conn() as c:
+            report = improve.drift_report(c, minutes)
+            c.commit()
+        return report
+
+    @app.get("/review-queue")
+    def review_queue(limit: int = 50):
+        with conn() as c:
+            return improve.review_queue(c, limit)
 
     @app.post("/documents/{doc_id}/refine")
     async def doc_refine(doc_id: str, methods: str = "standard,fine,verify", min_votes: int = 2):

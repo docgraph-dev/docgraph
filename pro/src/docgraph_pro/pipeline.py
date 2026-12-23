@@ -286,6 +286,14 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
             _ex_cache[doc_type] = learning.few_shot_examples(conn, doc_type)
         return _ex_cache[doc_type]
 
+    from . import improve
+    _route_cache: dict[str, bool] = {}
+
+    def skip_cheap(doc_type: str) -> bool:
+        if doc_type not in _route_cache:
+            _route_cache[doc_type] = improve.skip_cheap_tiers(conn, doc_type)
+        return _route_cache[doc_type]
+
     with ThreadPoolExecutor(max_workers=settings.concurrency) as pool:
         note("metadata", 0, len(pending))
         meta_t0 = time.perf_counter()
@@ -330,19 +338,26 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
         md_by_doc = {d: md for _, md, _, d in live}
         for p, md, sha, d in live:
             if settings.cascade:
-                ct = cascade.cheap_tiers(md, metas[d].doc_type, settings, ontology)
-                if ct:
-                    results[d] = [ct.extraction]
-                    proposed_per_doc[d] = ct.proposed
-                    tier_info[d] = {"extraction_tier": ct.tier, "tier1_score": ct.score,
-                                    "escalated": False, "reprocess_reason": None}
-                    emit("tier", d, str(p), tier=ct.tier, score=ct.score,
-                         accepted=True, relations=len(ct.extraction.relations))
-                    continue
-                tier_info[d] = {"extraction_tier": "llm", "tier1_score": None,
-                                "escalated": True,
-                                "reprocess_reason": "cheap tiers below threshold"}
-                emit("escalated", d, str(p), reason="cheap tiers below threshold")
+                if skip_cheap(metas[d].doc_type):
+                    tier_info[d] = {"extraction_tier": "llm", "tier1_score": None,
+                                    "escalated": True,
+                                    "reprocess_reason": "routing: cheap tiers historically insufficient"}
+                    emit("escalated", d, str(p),
+                         reason="routing: cheap tiers historically insufficient")
+                else:
+                    ct = cascade.cheap_tiers(md, metas[d].doc_type, settings, ontology)
+                    if ct:
+                        results[d] = [ct.extraction]
+                        proposed_per_doc[d] = ct.proposed
+                        tier_info[d] = {"extraction_tier": ct.tier, "tier1_score": ct.score,
+                                        "escalated": False, "reprocess_reason": None}
+                        emit("tier", d, str(p), tier=ct.tier, score=ct.score,
+                             accepted=True, relations=len(ct.extraction.relations))
+                        continue
+                    tier_info[d] = {"extraction_tier": "llm", "tier1_score": None,
+                                    "escalated": True,
+                                    "reprocess_reason": "cheap tiers below threshold"}
+                    emit("escalated", d, str(p), reason="cheap tiers below threshold")
             elif settings.tiered:
                 t1 = tiered.extract_tier1(md, settings.tier_threshold)
                 if t1.accepted:

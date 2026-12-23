@@ -237,6 +237,38 @@ CREATE TABLE IF NOT EXISTS pro_examples (
     UNIQUE (subject, predicate, object, evidence)
 );
 CREATE INDEX IF NOT EXISTS idx_examples_type ON pro_examples (doc_type, confidence DESC);
+
+CREATE TABLE IF NOT EXISTS pro_evaluations (
+    id BIGSERIAL PRIMARY KEY,
+    at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    model TEXT,
+    prompt_version TEXT,
+    config JSONB NOT NULL DEFAULT '{}',
+    strict_f1 REAL, relaxed_f1 REAL,
+    strict_p REAL, strict_r REAL, relaxed_p REAL, relaxed_r REAL,
+    latency_s REAL, n_docs INT
+);
+
+CREATE TABLE IF NOT EXISTS pro_champions (
+    id BIGSERIAL PRIMARY KEY,
+    at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    eval_id BIGINT REFERENCES pro_evaluations(id),
+    model TEXT,
+    config JSONB NOT NULL DEFAULT '{}',
+    relaxed_f1 REAL,
+    latency_s REAL,
+    active BOOLEAN NOT NULL DEFAULT TRUE
+);
+
+CREATE TABLE IF NOT EXISTS pro_routing (
+    doc_type TEXT NOT NULL,
+    tier TEXT NOT NULL,
+    accuracy REAL,
+    cost_s REAL,
+    n INT,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (doc_type, tier)
+);
 """
 
 # Effective status at known_at: latest review wins, else the fact's own status.
@@ -527,8 +559,8 @@ def truncate_all(conn: Connection) -> None:
         "TRUNCATE pro_fact_vectors, pro_reviews, pro_audit, pro_embeddings, "
         "pro_aliases, pro_facts, pro_entities, pro_documents, pro_settings, pro_events, "
         "pro_queue, pro_jobs, pro_workers, pro_doc_metrics, pro_stage_times, "
-        "pro_feedback, pro_contradictions, pro_learned_aliases, pro_examples "
-        "RESTART IDENTITY CASCADE"
+        "pro_feedback, pro_contradictions, pro_learned_aliases, pro_examples, "
+        "pro_evaluations, pro_champions, pro_routing RESTART IDENTITY CASCADE"
     )
     conn.commit()
 

@@ -1,0 +1,196 @@
+"""Phase 3 self-improvement: measure -> compare -> promote -> route -> monitor.
+
+- evaluation history: every `pro evaluate` run is recorded with metrics, latency
+  and config, so accuracy/cost trends are queryable over time.
+- champion/challenger: the best config is the champion; a challenger is promoted
+  only if it beats the champion on relaxed F1 AND stays within a latency budget
+  (no silent regression). Promotion is auditable and reversible.
+- cost-aware routing: per document type, learn which cascade tier gives the best
+  accuracy-per-cost from recorded metrics; the cascade can skip tiers unlikely
+  to help.
+- drift monitoring: compare recent verified-rate/confidence against the historical
+  baseline and flag degradation.
+- active learning: surface the lowest-confidence facts most worth human review.
+"""
+
+import json
+
+from . import db
+
+
+def record_evaluation(conn, model: str, metrics: dict, latency_s: float,
+                      n_docs: int, config: dict | None = None,
+                      prompt_version: str = "v1") -> int:
+    row = conn.execute(
+        "INSERT INTO pro_evaluations(model, prompt_version, config, strict_f1, "
+        "relaxed_f1, strict_p, strict_r, relaxed_p, relaxed_r, latency_s, n_docs) "
+        "VALUES (%s,%s,%s::jsonb,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+        (model, prompt_version, json.dumps(config or {}),
+         metrics.get("f1"), metrics.get("relaxed", {}).get("f1"),
+         metrics.get("precision"), metrics.get("recall"),
+         metrics.get("relaxed", {}).get("precision"),
+         metrics.get("relaxed", {}).get("recall"), latency_s, n_docs),
+    ).fetchone()[0]
+    db.audit(conn, "evaluate", {"eval_id": row, "model": model,
+                                "relaxed_f1": metrics.get("relaxed", {}).get("f1")}, "evaluator")
+    return row
+
+
+def evaluations_list(conn, limit: int = 50) -> list[dict]:
+    rows = conn.execute(
+        "SELECT id, at, model, prompt_version, strict_f1, relaxed_f1, relaxed_p, "
+        "relaxed_r, latency_s, n_docs FROM pro_evaluations ORDER BY id DESC LIMIT %s",
+        (limit,),
+    ).fetchall()
+    return [
+        {"id": i, "at": at.isoformat(), "model": m, "prompt_version": pv,
+         "strict_f1": sf, "relaxed_f1": rf, "relaxed_p": rp, "relaxed_r": rr,
+         "latency_s": lat, "n_docs": n}
+        for i, at, m, pv, sf, rf, rp, rr, lat, n in rows
+    ]
+
+
+def current_champion(conn) -> dict | None:
+    row = conn.execute(
+        "SELECT id, at, eval_id, model, config, relaxed_f1, latency_s "
+        "FROM pro_champions WHERE active ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    if not row:
+        return None
+    return {"id": row[0], "at": row[1].isoformat(), "eval_id": row[2], "model": row[3],
+            "config": row[4], "relaxed_f1": row[5], "latency_s": row[6]}
+
+
+def promote(conn, eval_id: int, latency_budget: float = 1.2, force: bool = False) -> dict:
+    """Promote an evaluation to champion iff it beats the current champion on
+    relaxed F1 and stays within latency_budget x champion latency."""
+    ev = conn.execute(
+        "SELECT model, config, relaxed_f1, latency_s FROM pro_evaluations WHERE id = %s",
+        (eval_id,),
+    ).fetchone()
+    if not ev:
+        raise SystemExit(f"No evaluation {eval_id}")
+    model, config, f1, lat = ev
+    champ = current_champion(conn)
+    if champ and not force:
+        better = (f1 or 0) > (champ["relaxed_f1"] or 0)
+        within = (lat or 0) <= (champ["latency_s"] or 0) * latency_budget
+        if not (better and within):
+            return {"promoted": False,
+                    "reason": f"challenger F1 {f1} vs champion {champ['relaxed_f1']}; "
+                              f"latency {lat} vs budget {(champ['latency_s'] or 0) * latency_budget:.1f}"}
+    conn.execute("UPDATE pro_champions SET active = FALSE WHERE active")
+    row = conn.execute(
+        "INSERT INTO pro_champions(eval_id, model, config, relaxed_f1, latency_s, active) "
+        "VALUES (%s,%s,%s::jsonb,%s,%s,TRUE) RETURNING id",
+        (eval_id, model, json.dumps(config or {}), f1, lat),
+    ).fetchone()[0]
+    db.audit(conn, "promote", {"champion_id": row, "eval_id": eval_id, "model": model,
+                               "relaxed_f1": f1}, "evaluator")
+    conn.commit()
+    return {"promoted": True, "champion_id": row, "model": model, "relaxed_f1": f1}
+
+
+def learn_routing(conn) -> list[dict]:
+    """Per doc_type, score each tier by accuracy (verified/gate rate) and cost
+    (mean extract+write seconds); store the best accuracy-per-cost tier."""
+    rows = conn.execute(
+        """
+        SELECT d.doc_type, m.extraction_tier,
+               avg(coalesce(m.verified_rate, m.gate_rate)) AS acc,
+               avg(m.facts_final) AS facts, count(*) AS n
+        FROM pro_doc_metrics m JOIN pro_documents d ON d.id = m.doc_id
+        WHERE m.kind = 'ingest' AND d.doc_type IS NOT NULL
+        GROUP BY d.doc_type, m.extraction_tier
+        """
+    ).fetchall()
+    cost = {}
+    for stage, secs in conn.execute(
+        "SELECT stage, avg(seconds) FROM pro_stage_times GROUP BY stage"
+    ).fetchall():
+        cost[stage] = secs
+    base_cost = (cost.get("extract", 0) + cost.get("write", 0)) or 1.0
+    out = []
+    for doc_type, tier, acc, facts, n in rows:
+        tier_cost = base_cost * (3.0 if tier == "big_llm" else 1.0 if tier == "llm" else 0.1)
+        conn.execute(
+            "INSERT INTO pro_routing(doc_type, tier, accuracy, cost_s, n) "
+            "VALUES (%s,%s,%s,%s,%s) ON CONFLICT (doc_type, tier) DO UPDATE SET "
+            "accuracy=EXCLUDED.accuracy, cost_s=EXCLUDED.cost_s, n=EXCLUDED.n, updated_at=now()",
+            (doc_type, tier, acc, tier_cost, n),
+        )
+        out.append({"doc_type": doc_type, "tier": tier, "accuracy": acc,
+                    "cost_s": tier_cost, "n": n})
+    conn.commit()
+    return out
+
+
+def routing_for(conn, doc_type: str | None) -> str | None:
+    """Recommended cheapest tier meeting an accuracy floor for this doc_type."""
+    rows = conn.execute(
+        "SELECT tier, accuracy, cost_s FROM pro_routing WHERE doc_type = %s "
+        "ORDER BY accuracy DESC, cost_s ASC",
+        (doc_type,),
+    ).fetchall()
+    if not rows:
+        return None
+    best_acc = rows[0][1] or 0
+    acceptable = [r for r in rows if (r[1] or 0) >= best_acc * 0.95]
+    acceptable.sort(key=lambda r: r[2] or 0)
+    return acceptable[0][0] if acceptable else rows[0][0]
+
+
+def skip_cheap_tiers(conn, doc_type: str | None) -> bool:
+    """True when learned routing says the LLM tier is the best accuracy-per-cost
+    for this doc_type AND cheap tiers were actually tried before (so we are not
+    skipping tiers we have never measured). Lets the cascade skip work that
+    history shows will only escalate."""
+    rec = routing_for(conn, doc_type)
+    if rec not in ("llm", "big_llm"):
+        return False
+    tried = conn.execute(
+        "SELECT 1 FROM pro_routing WHERE doc_type = %s AND tier IN ('regex','gliner') LIMIT 1",
+        (doc_type,),
+    ).fetchone()
+    return tried is not None
+
+
+def drift_report(conn, recent_minutes: int = 120) -> dict:
+    """Compare recent verified-rate/confidence against the historical baseline."""
+    recent = conn.execute(
+        "SELECT avg(verified_rate), avg(mean_conf), count(*) FROM pro_doc_metrics "
+        "WHERE at > now() - (%s || ' minutes')::interval AND verified_rate IS NOT NULL",
+        (recent_minutes,),
+    ).fetchone()
+    base = conn.execute(
+        "SELECT avg(verified_rate), avg(mean_conf), count(*) FROM pro_doc_metrics "
+        "WHERE verified_rate IS NOT NULL"
+    ).fetchone()
+    r_v, r_c, r_n = recent
+    b_v, b_c, b_n = base
+    drift = (b_v - r_v) if (b_v is not None and r_v is not None) else None
+    degraded = drift is not None and drift > 0.1
+    if degraded:
+        db.audit(conn, "drift_alert", {"verified_drop": round(drift, 3),
+                                       "recent": r_v, "baseline": b_v}, "monitor")
+    return {"recent_verified": r_v, "baseline_verified": b_v,
+            "recent_conf": r_c, "baseline_conf": b_c,
+            "recent_n": r_n, "baseline_n": b_n,
+            "verified_drop": drift, "degraded": degraded}
+
+
+def review_queue(conn, limit: int = 50) -> list[dict]:
+    """Active learning: lowest-confidence visible facts most worth human review."""
+    p = db.defaults(conn, None, None)
+    rows = conn.execute(
+        f"""
+        {db.CHAIN_CTE}
+        SELECT {db.FACT_COLUMNS}
+        FROM pro_facts f {db.VISIBILITY}
+        ORDER BY f.confidence ASC, f.id DESC LIMIT %(limit)s
+        """,
+        {**p, "limit": limit},
+    ).fetchall()
+    from .search import _rows_to_hits
+
+    return [h.as_dict() for h in _rows_to_hits(rows)]
