@@ -110,6 +110,21 @@ def test_semantic_aliases_proposes_review(conn, settings):
     assert pending  # review alias created, not auto-merged
 
 
+def test_graph_view_ego_and_global(conn):
+    from docgraph_pro import analytics
+
+    _fact(conn, "d1", "Staff", "references", "Leave Policy")
+    _fact(conn, "d1", "Leave Policy", "issued_by", "HR")
+    conn.commit()
+    gv = analytics.graph_view(conn, entity="Staff", hops=2)
+    ids = {n["id"] for n in gv["nodes"]}
+    assert {"Staff", "Leave Policy", "HR"} <= ids
+    assert gv["center"] == "Staff" and gv["edges"]
+    assert all("type" in n and "degree" in n for n in gv["nodes"])
+    glob = analytics.graph_view(conn, limit=10)
+    assert glob["nodes"] and glob["center"] is None
+
+
 def test_provenance_stored_on_ingest(conn, settings, embedder, fake_llm, tmp_path):
     from docgraph_pro.pipeline import ingest_paths
 

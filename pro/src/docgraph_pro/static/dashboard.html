@@ -132,6 +132,20 @@
   .lat-bar > b { position: absolute; top: 0; height: 100%; width: 2px; background: var(--ink); }
   .lat-val { width: 110px; text-align: right; font-variant-numeric: tabular-nums; color: var(--ink); }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  #graph-wrap { position: relative; height: 480px; background: var(--bg);
+                border-bottom: 1px solid var(--line); overflow: hidden; }
+  #graph-svg { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+  #graph-svg.dragging { cursor: grabbing; }
+  .gnode { cursor: pointer; }
+  .gnode circle { stroke: #fff; stroke-width: 1.5; }
+  .gnode.hi circle { stroke: var(--ink); stroke-width: 2; }
+  .gnode text { font-size: 10px; fill: var(--ink); pointer-events: none;
+                paint-order: stroke; stroke: #fff; stroke-width: 3px; }
+  .gedge { stroke: #cbd5e1; stroke-width: 1.2; }
+  .gedge.hi { stroke: var(--run); stroke-width: 2; }
+  .graph-tip { position: absolute; pointer-events: none; background: var(--panel);
+               border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px;
+               font-size: 11px; box-shadow: 0 2px 8px rgba(15,23,42,.12); max-width: 260px; z-index: 5; }
 </style>
 </head>
 <body>
@@ -225,6 +239,33 @@
     <span><i style="background:var(--s4)"></i>resolve + write</span>
     <span><i style="background:var(--s5)"></i>embed</span>
     <span style="margin-left:auto">timeline widths = share of document wall time</span>
+  </div>
+
+  <div class="tablewrap" style="margin-top:16px">
+    <div class="controls">
+      <span class="stage" style="font-weight:600">Knowledge graph</span>
+      <input id="graph-search" type="search" placeholder="entity to explore (empty = top entities)…" aria-label="graph entity">
+      <select id="graph-hops" aria-label="hops">
+        <option value="1">1 hop</option><option value="2" selected>2 hops</option><option value="3">3 hops</option>
+      </select>
+      <span class="pager">
+        <button id="graph-load" class="act run">Load graph</button>
+        <button id="graph-reset">Reset view</button>
+      </span>
+    </div>
+    <div id="graph-wrap">
+      <svg id="graph-svg" viewBox="0 0 900 480" preserveAspectRatio="xMidYMid meet" role="img" aria-label="knowledge graph">
+        <defs>
+          <marker id="garrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#cbd5e1"/>
+          </marker>
+        </defs>
+        <g id="graph-zoom"><g id="graph-edges"></g><g id="graph-nodes"></g></g>
+      </svg>
+      <div id="graph-tip" class="graph-tip" hidden></div>
+    </div>
+    <div class="legend" id="graph-legend"></div>
+    <div class="empty" id="graph-empty">Load the graph to explore entities and relationships.</div>
   </div>
 
   <div class="tablewrap" style="margin-top:16px">
@@ -786,6 +827,8 @@ async function openDrawer(docId) {
       (g.entities.map((e) => "<span class='ent'>" + esc(e.name) +
         " <small>" + esc(e.type) + "</small></span>").join("") || "<span class='stage'>none</span>") +
       "</div>";
+    if (g.entities.length)
+      html += "<div style='margin-top:8px'><button class='refine-btn' id='explore-graph-btn'>Explore in graph ↗</button></div>";
     html += "<h3>Relationships (" + g.relations.length + ")</h3>";
     for (const rel of g.relations) {
       html += "<div class='rel'><div class='spo'><b>" + esc(rel.subject) +
@@ -812,6 +855,11 @@ async function openDrawer(docId) {
     try {
       await fetch("/documents/" + encodeURIComponent(docId) + "/refine", { method: "POST" });
     } catch (_) { rb.disabled = false; rb.textContent = "Refine accuracy"; }
+  });
+  const eg = document.getElementById("explore-graph-btn");
+  if (eg && g && g.entities.length) eg.addEventListener("click", () => {
+    $("drawer").classList.remove("open");
+    exploreGraph(g.entities[0].name);
   });
   body.querySelectorAll("[data-review]").forEach((btn) => {
     btn.addEventListener("click", async (e) => {
@@ -1284,6 +1332,185 @@ $("routing-learn").addEventListener("click", async () => {
   b.disabled = false; b.textContent = "Learn routing";
 });
 
+// ---- interactive knowledge graph (self-contained force layout) ----
+const SVGNS = "http://www.w3.org/2000/svg";
+const TYPE_COLORS = { Person: "#2563eb", Organisation: "#7c3aed", Policy: "#0891b2",
+  Disease: "#dc2626", Treatment: "#16a34a", Drug: "#ea580c", Gene: "#ca8a04",
+  Biomarker: "#db2777", Location: "#0d9488", Procedure: "#4f46e5", Outcome: "#65a30d",
+  Requirement: "#9333ea", Concept: "#64748b" };
+const GW = 900, GH = 480;
+let gNodes = [], gEdges = [], gZoom = { x: 0, y: 0, k: 1 }, gAnim = null, gAlpha = 0;
+let dragNode = null, panning = false, lastP = null, moved = false;
+
+function svgPoint(evt) {
+  const rect = $("graph-svg").getBoundingClientRect();
+  return { x: (evt.clientX - rect.left) / rect.width * GW,
+           y: (evt.clientY - rect.top) / rect.height * GH };
+}
+function applyZoom() {
+  $("graph-zoom").setAttribute("transform",
+    `translate(${gZoom.x},${gZoom.y}) scale(${gZoom.k})`);
+}
+async function loadGraph(entity) {
+  const hops = $("graph-hops").value;
+  const url = entity
+    ? `/graph/view?entity=${encodeURIComponent(entity)}&hops=${hops}&limit=120`
+    : `/graph/view?limit=120`;
+  try {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error("bad response");
+    initGraph(await r.json());
+  } catch (_) {
+    $("graph-empty").hidden = false;
+    $("graph-empty").textContent = "Could not load the graph (is the store migrated?).";
+  }
+}
+function initGraph(data) {
+  if (gAnim) { cancelAnimationFrame(gAnim); gAnim = null; }
+  $("graph-empty").hidden = data.nodes.length > 0;
+  const idx = {};
+  gNodes = data.nodes.map((n, i) => {
+    const ang = (i / Math.max(1, data.nodes.length)) * 2 * Math.PI;
+    const rad = 110 + Math.random() * 90;
+    const o = { id: n.id, type: n.type, degree: n.degree,
+      x: GW / 2 + Math.cos(ang) * rad, y: GH / 2 + Math.sin(ang) * rad,
+      vx: 0, vy: 0, fx: null, fy: null };
+    idx[n.id] = o; return o;
+  });
+  gEdges = data.edges.map((e) => ({ s: idx[e.source], t: idx[e.target],
+    predicate: e.predicate })).filter((e) => e.s && e.t);
+  if (data.center && idx[data.center]) { idx[data.center].x = GW / 2; idx[data.center].y = GH / 2; }
+  buildGraphLegend(data.nodes);
+  drawGraphSkeleton();
+  gZoom = { x: 0, y: 0, k: 1 }; applyZoom();
+  gAlpha = 1; tickGraph();
+}
+function buildGraphLegend(nodes) {
+  const types = [...new Set(nodes.map((n) => n.type))];
+  $("graph-legend").innerHTML = types.map((t) =>
+    `<span><i style="background:${TYPE_COLORS[t] || TYPE_COLORS.Concept}"></i>${esc(t)}</span>`
+  ).join("") + `<span style="margin-left:auto">size = degree · click node to expand · drag to move · scroll to zoom</span>`;
+}
+function drawGraphSkeleton() {
+  const eg = $("graph-edges"), ng = $("graph-nodes");
+  eg.innerHTML = ""; ng.innerHTML = "";
+  for (const e of gEdges) {
+    const ln = document.createElementNS(SVGNS, "line");
+    ln.setAttribute("class", "gedge"); ln.setAttribute("marker-end", "url(#garrow)");
+    const tt = document.createElementNS(SVGNS, "title"); tt.textContent = e.predicate || "";
+    ln.appendChild(tt); e.el = ln; eg.appendChild(ln);
+  }
+  for (const n of gNodes) {
+    const g = document.createElementNS(SVGNS, "g"); g.setAttribute("class", "gnode");
+    const r = Math.min(18, 5 + Math.sqrt(n.degree) * 2.2);
+    const c = document.createElementNS(SVGNS, "circle");
+    c.setAttribute("r", r); c.setAttribute("fill", TYPE_COLORS[n.type] || TYPE_COLORS.Concept);
+    const t = document.createElementNS(SVGNS, "text");
+    t.setAttribute("text-anchor", "middle"); t.setAttribute("dy", -r - 3);
+    t.textContent = n.id.length > 24 ? n.id.slice(0, 23) + "…" : n.id;
+    g.appendChild(c); g.appendChild(t);
+    g.__node = n; n.el = g; n.r = r;
+    g.addEventListener("mouseenter", (ev) => { showGraphTip(n, ev); highlightNode(n, true); });
+    g.addEventListener("mousemove", moveGraphTip);
+    g.addEventListener("mouseleave", () => { hideGraphTip(); highlightNode(n, false); });
+    ng.appendChild(g);
+  }
+}
+function tickGraph() {
+  const rep = 2000, spring = 0.025, rest = 75, grav = 0.02, damp = 0.85;
+  for (let i = 0; i < gNodes.length; i++) {
+    const a = gNodes[i];
+    for (let j = i + 1; j < gNodes.length; j++) {
+      const b = gNodes[j];
+      const dx = a.x - b.x, dy = a.y - b.y, d2 = dx * dx + dy * dy + 0.01, d = Math.sqrt(d2);
+      const f = rep / d2 * gAlpha, fx = dx / d * f, fy = dy / d * f;
+      a.vx += fx; a.vy += fy; b.vx -= fx; b.vy -= fy;
+    }
+  }
+  for (const e of gEdges) {
+    const dx = e.t.x - e.s.x, dy = e.t.y - e.s.y, d = Math.sqrt(dx * dx + dy * dy) + 0.01;
+    const f = spring * (d - rest) * gAlpha, fx = dx / d * f, fy = dy / d * f;
+    e.s.vx += fx; e.s.vy += fy; e.t.vx -= fx; e.t.vy -= fy;
+  }
+  for (const n of gNodes) {
+    n.vx += (GW / 2 - n.x) * grav * gAlpha; n.vy += (GH / 2 - n.y) * grav * gAlpha;
+    n.vx *= damp; n.vy *= damp;
+    if (n.fx != null) { n.x = n.fx; n.y = n.fy; n.vx = 0; n.vy = 0; }
+    else { n.x += n.vx; n.y += n.vy; }
+  }
+  gAlpha *= 0.985;
+  updateGraphPositions();
+  gAnim = gAlpha > 0.02 ? requestAnimationFrame(tickGraph) : null;
+}
+function updateGraphPositions() {
+  for (const e of gEdges) {
+    e.el.setAttribute("x1", e.s.x); e.el.setAttribute("y1", e.s.y);
+    e.el.setAttribute("x2", e.t.x); e.el.setAttribute("y2", e.t.y);
+  }
+  for (const n of gNodes) n.el.setAttribute("transform", `translate(${n.x},${n.y})`);
+}
+function highlightNode(n, on) {
+  n.el.classList.toggle("hi", on);
+  for (const e of gEdges) if (e.s === n || e.t === n) e.el.classList.toggle("hi", on);
+}
+function showGraphTip(n, ev) {
+  const tip = $("graph-tip");
+  tip.innerHTML = `<b>${esc(n.id)}</b><br>${esc(n.type)} · degree ${n.degree}`;
+  tip.hidden = false; moveGraphTip(ev);
+}
+function moveGraphTip(ev) {
+  const wrap = $("graph-wrap").getBoundingClientRect();
+  const tip = $("graph-tip");
+  tip.style.left = Math.min(ev.clientX - wrap.left + 12, wrap.width - 200) + "px";
+  tip.style.top = (ev.clientY - wrap.top + 12) + "px";
+}
+function hideGraphTip() { $("graph-tip").hidden = true; }
+function nodeFromEvent(e) {
+  let el = e.target;
+  while (el && el !== $("graph-svg")) { if (el.__node) return el.__node; el = el.parentNode; }
+  return null;
+}
+$("graph-svg").addEventListener("wheel", (e) => {
+  e.preventDefault();
+  const p = svgPoint(e), factor = e.deltaY < 0 ? 1.12 : 0.89;
+  const k = Math.max(0.3, Math.min(4, gZoom.k * factor));
+  gZoom.x = p.x - (p.x - gZoom.x) * (k / gZoom.k);
+  gZoom.y = p.y - (p.y - gZoom.y) * (k / gZoom.k);
+  gZoom.k = k; applyZoom();
+}, { passive: false });
+$("graph-svg").addEventListener("mousedown", (e) => {
+  const p = svgPoint(e); lastP = p; moved = false;
+  const n = nodeFromEvent(e);
+  if (n) { dragNode = n; n.fx = n.x; n.fy = n.y; }
+  else { panning = true; $("graph-svg").classList.add("dragging"); }
+});
+window.addEventListener("mousemove", (e) => {
+  if (!dragNode && !panning) return;
+  const p = svgPoint(e), dx = p.x - lastP.x, dy = p.y - lastP.y;
+  if (Math.abs(dx) + Math.abs(dy) > 2) moved = true;
+  if (dragNode) {
+    dragNode.fx += dx / gZoom.k; dragNode.fy += dy / gZoom.k;
+    dragNode.x = dragNode.fx; dragNode.y = dragNode.fy;
+    gAlpha = Math.max(gAlpha, 0.3); if (!gAnim) tickGraph();
+    updateGraphPositions();
+  } else if (panning) { gZoom.x += dx; gZoom.y += dy; applyZoom(); }
+  lastP = p;
+});
+window.addEventListener("mouseup", () => {
+  if (dragNode) { const n = dragNode; dragNode = null; n.fx = null; n.fy = null;
+    if (!moved) loadGraph(n.id); }
+  panning = false; $("graph-svg").classList.remove("dragging");
+});
+$("graph-load").addEventListener("click", () => loadGraph($("graph-search").value.trim() || null));
+$("graph-search").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") loadGraph($("graph-search").value.trim() || null);
+});
+$("graph-reset").addEventListener("click", () => { gZoom = { x: 0, y: 0, k: 1 }; applyZoom(); });
+function exploreGraph(entity) {
+  loadGraph(entity);
+  document.getElementById("graph-wrap").scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
 $("doc-search").addEventListener("input", (e) => { docFilter = e.target.value; docPage = 0; renderRows(); });
 $("doc-status").addEventListener("change", (e) => { docStatus = e.target.value; docPage = 0; renderRows(); });
 $("doc-sort").addEventListener("change", (e) => { docSort = e.target.value; renderRows(); });
@@ -1314,6 +1541,7 @@ $("doc-next").addEventListener("click", () => { docPage++; renderRows(); });
   setInterval(pollAliases, 8000);
   pollImprove();
   setInterval(pollImprove, 8000);
+  loadGraph(null);
 })();
 </script>
 </body>

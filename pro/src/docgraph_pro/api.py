@@ -100,6 +100,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 as_of=as_of, known_at=known_at, limit=limit, hops=hops,
             )
 
+    @app.get("/graph/view")
+    def graph_view(
+        entity: str | None = None, hops: int = 2, limit: int = 120,
+        as_of: str | None = None, known_at: str | None = None,
+    ):
+        with conn() as c:
+            return analytics.graph_view(
+                c, entity=entity, hops=hops, limit=limit, as_of=as_of, known_at=known_at
+            )
+
     @app.get("/facts/{fact_id}/history")
     def fact_hist(fact_id: int):
         with conn() as c:

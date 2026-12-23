@@ -194,5 +194,12 @@
   + `section` stored per fact (located in the source markdown at write time).
   New CLI: `infer`, `inferred`, `validate`, `resolve-semantic`; new API: `/inferred`,
   `/infer`, `/validate`, `/search/graph`, `/resolve/semantic`, search facets.
+- Interactive knowledge-graph viewer in the dashboard: a self-contained
+  force-directed graph (no external libraries) with entity-type colors, degree-sized
+  nodes, predicate-labeled directed edges, drag/zoom/pan, hover tooltips, and
+  click-to-expand a node's neighborhood. Search any entity or load the top entities;
+  hop selector (1–3). New `analytics.graph_view` + `GET /graph/view` (ego subgraph or
+  top-N by degree). The document drawer gains an "Explore in graph" button that
+  centers the viewer on the document's entities.
 - Tests: 9 pure unit + Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.

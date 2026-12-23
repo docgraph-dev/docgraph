@@ -197,3 +197,41 @@ def export_graphml(conn, out: str, as_of=None, known_at=None) -> int:
                 d[k] = ""
     nx.write_graphml(g, out)
     return g.number_of_edges()
+
+
+def graph_view(conn, entity: str | None = None, hops: int = 2, limit: int = 120,
+               as_of=None, known_at=None) -> dict:
+    """Nodes + edges for an interactive graph view. With `entity`, returns its
+    ego subgraph (expanded `hops`, capped at `limit` by degree); otherwise the
+    top-`limit` entities by degree. Nodes carry type + degree; edges carry the
+    predicate, fact id, and confidence."""
+    g = build_graph(conn, as_of, known_at)
+    if g.number_of_nodes() == 0:
+        return {"nodes": [], "edges": [], "center": None}
+    if entity and entity in g:
+        nodes = {entity}
+        frontier = {entity}
+        for _ in range(max(0, hops)):
+            nxt = set()
+            for n in frontier:
+                nxt.update(g.successors(n))
+                nxt.update(g.predecessors(n))
+            nxt -= nodes
+            nodes |= nxt
+            frontier = nxt
+        if len(nodes) > limit:
+            keep = sorted(nodes - {entity}, key=lambda n: g.degree(n), reverse=True)[:limit - 1]
+            nodes = {entity} | set(keep)
+        center = entity
+    else:
+        nodes = set(sorted(g.nodes(), key=lambda n: g.degree(n), reverse=True)[:limit])
+        center = None
+    types = {norm_name(r[0]): r[1] for r in conn.execute("SELECT canonical, type FROM pro_entities")}
+    nodes_out = [{"id": n, "type": types.get(norm_name(n), "Concept"), "degree": g.degree(n)}
+                 for n in sorted(nodes)]
+    edges_out = [
+        {"source": u, "target": v, "predicate": d.get("predicate"),
+         "fact_id": d.get("fact_id"), "confidence": d.get("confidence")}
+        for u, v, d in g.edges(data=True) if u in nodes and v in nodes
+    ]
+    return {"nodes": nodes_out, "edges": edges_out, "center": center}

@@ -418,6 +418,10 @@ a before → after detail view.
 - **Self-improvement panels**: champion card, drift monitor (stable / DEGRADED), an
   evaluation-history F1 trend chart with inline **promote**, a cost-aware routing table with
   **Learn routing**, and an active-learning review queue with accept / reject.
+- **Interactive knowledge-graph viewer**: a self-contained force-directed graph (no external
+  libraries) — entity-type colors, degree-sized nodes, predicate-labeled edges, drag / zoom /
+  pan, hover tooltips, and click-to-expand a node's neighborhood. Search an entity or load the
+  top entities; the document drawer's **Explore in graph** button centers it on that document.
 
 ## REST API
 
