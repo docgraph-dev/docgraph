@@ -273,6 +273,8 @@ CREATE TABLE IF NOT EXISTS pro_routing (
 CREATE TABLE IF NOT EXISTS pro_ml_routing (
     doc_type TEXT PRIMARY KEY,
     win_rate REAL,
+    win_rate_adj REAL,
+    upper_bound REAL,
     tried INT NOT NULL DEFAULT 0,
     won INT NOT NULL DEFAULT 0,
     skip BOOLEAN NOT NULL DEFAULT FALSE,
@@ -517,6 +519,10 @@ def migrate(conn: Connection, dim: int) -> None:
     ):
         conn.execute(
             f"ALTER TABLE pro_doc_metrics ADD COLUMN IF NOT EXISTS {col} {ddl}"
+        )
+    for col, ddl in (("win_rate_adj", "REAL"), ("upper_bound", "REAL")):
+        conn.execute(
+            f"ALTER TABLE pro_ml_routing ADD COLUMN IF NOT EXISTS {col} {ddl}"
         )
     conn.execute(
         "INSERT INTO pro_settings(key, value) VALUES ('vector_dim', %s) "

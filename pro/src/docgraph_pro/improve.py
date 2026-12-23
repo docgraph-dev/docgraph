@@ -14,6 +14,7 @@
 """
 
 import json
+import math
 
 from . import db
 
@@ -155,15 +156,46 @@ def skip_cheap_tiers(conn, doc_type: str | None) -> bool:
     return tried is not None
 
 
-def learn_ml_routing(conn, min_tried: int = 3, win_threshold: float = 0.3) -> list[dict]:
+def _wilson_upper(successes: float, n: float, z: float) -> float:
+    """Upper bound of the Wilson score interval for a binomial proportion.
+
+    Unlike a normal approximation it stays sane for small n and p near 0/1."""
+    if n <= 0:
+        return 1.0
+    p = successes / n
+    z2 = z * z
+    denom = 1 + z2 / n
+    center = (p + z2 / (2 * n)) / denom
+    margin = (z / denom) * math.sqrt(p * (1 - p) / n + z2 / (4 * n * n))
+    return min(1.0, center + margin)
+
+
+def learn_ml_routing(conn, prior_strength: float = 2.0, win_threshold: float = 0.5,
+                     confidence: float = 0.80) -> list[dict]:
     """Learn, per doc_type, whether the ML (GLiNER) tier is worth running.
 
     The ML tier only runs when regex fails; it 'wins' if its output clears the
-    cascade gate, otherwise the document escalates to the LLM. From recorded
-    ingest metrics we compute win_rate = gliner_wins / (gliner_wins + escalations).
-    When the ML tier rarely wins (win_rate < win_threshold over >= min_tried
-    attempts) it is mostly expensive overhead before the LLM, so we mark it skip.
-    Regex is unaffected (it is cheap); only the costly ML step is bypassed."""
+    cascade gate, otherwise the document escalates to the LLM. win_rate =
+    gliner_wins / (gliner_wins + escalations).
+
+    Robust to small samples two ways:
+    - Cold-start shrinkage: the per-type rate is shrunk toward the global prior
+      (overall win-rate) with `prior_strength` pseudo-observations, so a type with
+      little data borrows the fleet's experience instead of trusting 1–2 flips.
+    - Uncertainty: we skip only when the Wilson UPPER bound (at `confidence`) of
+      the shrunk rate is below `win_threshold` — i.e. even the optimistic estimate
+      is low. This is deliberately conservative: a borderline type keeps running
+      the ML tier until the evidence is convincing, rather than skipping on noise.
+
+    win_threshold defaults to 0.5 on cost grounds: the ML tier costs ~49 s/doc and
+    only pays off when it wins often (break-even ~0.8 vs the LLM it replaces), so
+    skipping a type confidently below 0.5 is sound and avoids costly overhead.
+
+    Regex is unaffected (it is cheap); only the costly ML step is bypassed.
+    Tunable: raise win_threshold or lower confidence to skip more eagerly."""
+    from scipy.stats import norm
+
+    z = float(norm.ppf((1 + confidence) / 2))
     rows = conn.execute(
         """
         SELECT d.doc_type,
@@ -174,31 +206,39 @@ def learn_ml_routing(conn, min_tried: int = 3, win_threshold: float = 0.3) -> li
         GROUP BY d.doc_type
         """
     ).fetchall()
+    total_won = sum(w for _, w, _ in rows)
+    total_tried = sum(w + e for _, w, e in rows)
+    prior = total_won / total_tried if total_tried else 0.5
     out = []
     for doc_type, won, escalated in rows:
         tried = won + escalated
         win_rate = won / tried if tried else None
-        skip = tried >= min_tried and win_rate is not None and win_rate < win_threshold
+        n_eff = tried + prior_strength
+        adj = (won + prior_strength * prior) / n_eff
+        ub = _wilson_upper(won + prior_strength * prior, n_eff, z)
+        skip = ub < win_threshold
         conn.execute(
-            "INSERT INTO pro_ml_routing(doc_type, win_rate, tried, won, skip) "
-            "VALUES (%s,%s,%s,%s,%s) ON CONFLICT (doc_type) DO UPDATE SET "
-            "win_rate=EXCLUDED.win_rate, tried=EXCLUDED.tried, won=EXCLUDED.won, "
-            "skip=EXCLUDED.skip, updated_at=now()",
-            (doc_type, win_rate, tried, won, skip),
+            "INSERT INTO pro_ml_routing(doc_type, win_rate, win_rate_adj, upper_bound, "
+            "tried, won, skip) VALUES (%s,%s,%s,%s,%s,%s,%s) "
+            "ON CONFLICT (doc_type) DO UPDATE SET win_rate=EXCLUDED.win_rate, "
+            "win_rate_adj=EXCLUDED.win_rate_adj, upper_bound=EXCLUDED.upper_bound, "
+            "tried=EXCLUDED.tried, won=EXCLUDED.won, skip=EXCLUDED.skip, updated_at=now()",
+            (doc_type, win_rate, adj, ub, tried, won, skip),
         )
-        out.append({"doc_type": doc_type, "win_rate": win_rate, "tried": tried,
-                    "won": won, "skip": skip})
+        out.append({"doc_type": doc_type, "win_rate": win_rate, "win_rate_adj": adj,
+                    "upper_bound": ub, "tried": tried, "won": won, "skip": skip})
     conn.commit()
     return out
 
 
 def ml_routing_list(conn) -> list[dict]:
     rows = conn.execute(
-        "SELECT doc_type, win_rate, tried, won, skip FROM pro_ml_routing "
-        "ORDER BY tried DESC, doc_type"
+        "SELECT doc_type, win_rate, win_rate_adj, upper_bound, tried, won, skip "
+        "FROM pro_ml_routing ORDER BY tried DESC, doc_type"
     ).fetchall()
-    return [{"doc_type": dt, "win_rate": wr, "tried": t, "won": w, "skip": s}
-            for dt, wr, t, w, s in rows]
+    return [{"doc_type": dt, "win_rate": wr, "win_rate_adj": adj, "upper_bound": ub,
+             "tried": t, "won": w, "skip": s}
+            for dt, wr, adj, ub, t, w, s in rows]
 
 
 def skip_ml(conn, doc_type: str | None) -> bool:

@@ -788,10 +788,11 @@ def routing(ctx: typer.Context, learn: bool = typer.Option(False, "--learn"),
         print(f"{r['doc_type']:12s} {r['tier']:10s} acc {r['accuracy'] or 0:.3f}  "
               f"cost {r['cost_s'] or 0:7.2f}s  n={r['n']}")
     if ml_rows:
-        print("ML (GLiNER) tier — skipped where it rarely wins:")
+        print("ML (GLiNER) tier — skipped when the win-rate upper bound is confidently low:")
         for m in ml_rows:
             wr = f"{m['win_rate']:.2f}" if m["win_rate"] is not None else "—"
-            print(f"  {m['doc_type']:20s} win {wr}  tried {m['tried']}  "
+            ub = f"{m['upper_bound']:.2f}" if m.get("upper_bound") is not None else "—"
+            print(f"  {m['doc_type']:20s} win {wr}  upper {ub}  tried {m['tried']}  "
                   f"{'SKIP' if m['skip'] else 'run'}")
     if doc_type:
         print(f"recommended tier for {doc_type}: {recommended or 'no data'}"

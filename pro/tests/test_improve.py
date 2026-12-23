@@ -204,18 +204,64 @@ def _ml_metric(conn, doc_id, tier, escalated):
     )
 
 
-def test_learn_ml_routing_skips_ineffective_tier(conn):
+def test_wilson_upper_properties():
+    # upper bound is above the raw proportion and bounded by 1
+    assert improve._wilson_upper(2, 10, 1.96) > 0.2
+    assert improve._wilson_upper(2, 10, 1.96) <= 1.0
+    # zero successes still has a positive upper bound (uncertainty), shrinking with n
+    assert 0 < improve._wilson_upper(0, 5, 1.96) < 0.5
+    assert improve._wilson_upper(0, 50, 1.96) < improve._wilson_upper(0, 5, 1.96)
+    # no observations -> fully uncertain
+    assert improve._wilson_upper(0, 0, 1.96) == 1.0
+
+
+def test_learn_ml_routing_confident_low_skips(conn):
+    _doc(conn, "d1", "low")
+    for _ in range(8):
+        _ml_metric(conn, "d1", "llm", True)          # 0 wins, 8 escalations
+    _doc(conn, "d2", "high")
+    for _ in range(6):
+        _ml_metric(conn, "d2", "gliner", False)      # 6 wins
+    for _ in range(2):
+        _ml_metric(conn, "d2", "llm", True)          # 2 escalations
+    conn.commit()
+    rows = {r["doc_type"]: r for r in improve.learn_ml_routing(conn)}
+    assert rows["low"]["skip"] is True               # upper bound confidently < 0.3
+    assert rows["low"]["upper_bound"] < 0.3
+    assert rows["high"]["skip"] is False             # effective tier kept
+    assert improve.skip_ml(conn, "low") is True
+    assert improve.skip_ml(conn, "high") is False
+
+
+def test_learn_ml_routing_borderline_is_conservative(conn):
     _doc(conn, "d1", "medical")
     _ml_metric(conn, "d1", "gliner", False)          # 1 win
-    for _ in range(4):
-        _ml_metric(conn, "d1", "llm", True)          # 4 escalations
+    for _ in range(2):
+        _ml_metric(conn, "d1", "llm", True)          # 2 escalations (raw 0.33)
     conn.commit()
-    rows = improve.learn_ml_routing(conn)
-    r = next(x for x in rows if x["doc_type"] == "medical")
-    assert r["tried"] == 5 and r["won"] == 1
-    assert abs(r["win_rate"] - 0.2) < 1e-6
-    assert r["skip"] is True                          # 0.2 < 0.3 over 5 tries
-    assert improve.skip_ml(conn, "medical") is True
+    r = next(x for x in improve.learn_ml_routing(conn) if x["doc_type"] == "medical")
+    assert abs(r["win_rate"] - 1 / 3) < 1e-6
+    # raw 0.33 < 0.5, but the Wilson upper bound is not confidently low -> keep running
+    assert r["upper_bound"] > 0.5
+    assert r["skip"] is False
+    assert improve.skip_ml(conn, "medical") is False
+
+
+def test_learn_ml_routing_shrinks_toward_prior(conn):
+    _doc(conn, "d1", "common")
+    for _ in range(5):
+        _ml_metric(conn, "d1", "gliner", False)      # 5 wins
+    for _ in range(5):
+        _ml_metric(conn, "d1", "llm", True)          # 5 escalations -> prior ~0.45
+    _doc(conn, "d2", "rare")
+    _ml_metric(conn, "d2", "llm", True)              # 0 wins, 1 try (raw 0.0)
+    conn.commit()
+    rows = {r["doc_type"]: r for r in improve.learn_ml_routing(conn)}
+    rare = rows["rare"]
+    assert rare["win_rate"] == 0.0
+    assert rare["win_rate_adj"] > 0.0                # shrunk toward the global prior
+    assert rare["skip"] is False                     # one observation is not evidence
+    assert improve.skip_ml(conn, "unknown") is False  # no data
 
 
 def test_learn_ml_routing_keeps_effective_tier(conn):
@@ -226,16 +272,6 @@ def test_learn_ml_routing_keeps_effective_tier(conn):
     conn.commit()
     improve.learn_ml_routing(conn)
     assert improve.skip_ml(conn, "policy") is False   # 0.8 win rate
-
-
-def test_learn_ml_routing_needs_enough_data(conn):
-    _doc(conn, "d1", "rare")
-    _ml_metric(conn, "d1", "llm", True)
-    _ml_metric(conn, "d1", "llm", True)              # 0 wins, only 2 tries
-    conn.commit()
-    improve.learn_ml_routing(conn)
-    assert improve.skip_ml(conn, "rare") is False     # tried < min_tried
-    assert improve.skip_ml(conn, "unknown") is False  # no data
 
 
 def test_cheap_tiers_skip_ml_bypasses_gliner(monkeypatch):

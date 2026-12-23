@@ -246,6 +246,9 @@ correction, and measures/promotes better configurations — all append-only and 
   It also learns whether the **GLiNER ML tier** is worth running: when its win-rate (wins vs
   escalations) is low for a document type, the cascade bypasses it — regex still runs, then
   straight to the LLM — avoiding costly ML overhead that rarely helps (e.g. medical prose).
+  The decision is robust to small samples: the win-rate is shrunk toward the global prior,
+  and a Wilson upper bound must be confidently below the threshold before skipping (so a
+  borderline type keeps running until the evidence is convincing).
   `GET /routing` · `POST /routing/learn`.
 - **Drift monitoring**: `pro drift` compares recent verified-rate / confidence against the
   historical baseline and raises an audited alert on degradation. `GET /drift`.

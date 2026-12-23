@@ -131,12 +131,20 @@
 - Smart ML-tier routing: the cascade learns, per document type, whether the
   GLiNER ML tier is worth running (`pro_ml_routing`). From recorded ingest
   metrics it computes the ML win-rate (gliner wins / (wins + escalations)); when
-  the ML tier rarely wins (`< 0.3` over `>= 3` attempts) it is bypassed — regex
-  still runs (cheap), then straight to the LLM. Fixes the medical-corpus
-  bottleneck where ~49 s/doc of CPU GLiNER ran serially before escalating anyway
-  (measured ML win-rate ~0.2 for Article/Journal Article, 0 for most types).
+  the ML tier rarely wins it is bypassed — regex still runs (cheap), then
+  straight to the LLM. Targets the medical-corpus bottleneck where ~49 s/doc of
+  CPU GLiNER ran serially before escalating anyway (measured win-rate ~0.2 for
+  Article/Journal Article, 0 for most types).
+- Robust ML-routing learning: the win-rate is shrunk toward the global prior
+  (`prior_strength` pseudo-observations) so small-sample types borrow fleet
+  experience, and the skip decision uses a Wilson score upper bound (at
+  `confidence`, default 0.80) — skip only when even the optimistic estimate is
+  below `win_threshold` (default 0.5, cost-aware: GLiNER only pays off above ~0.8
+  win-rate, so confidently-below-0.5 is sound). Deliberately conservative:
+  borderline types keep running the ML tier until the evidence is convincing. Tunable via
+  `learn_ml_routing(prior_strength, win_threshold, confidence)`. Stores
+  `win_rate_adj` + `upper_bound` for transparency (shown in CLI/API/dashboard).
   `pro routing --learn` / `POST /routing/learn` learn it; `pro routing` /
-  `GET /routing` expose `ml_routing` + `skip_ml`; the dashboard routing panel
-  lists the skipped types.
+  `GET /routing` expose `ml_routing` + `skip_ml`.
 - Tests: 9 pure unit + Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.

@@ -1223,9 +1223,9 @@ function renderRouting(data) {
   const ml = (data && data.ml_routing) || [];
   const skipped = ml.filter((m) => m.skip);
   $("ml-routing").innerHTML = skipped.length
-    ? "<div class='perf-title' style='margin:4px 0'>ML (GLiNER) tier skipped — rarely wins for these types</div>" +
+    ? "<div class='perf-title' style='margin:4px 0'>ML (GLiNER) tier skipped — win-rate upper bound confidently low</div>" +
       skipped.map((m) => "<span class='chip' style='margin:2px'>" + esc(m.doc_type) +
-        " <b>win " + (m.win_rate != null ? Math.round(m.win_rate * 100) + "%" : "—") +
+        " <b>upper " + (m.upper_bound != null ? Math.round(m.upper_bound * 100) + "%" : "—") +
         "</b> · n=" + m.tried + "</span>").join(" ")
     : "";
 }
