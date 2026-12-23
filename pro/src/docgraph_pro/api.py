@@ -78,13 +78,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def do_search(
         q: str, as_of: str | None = None, known_at: str | None = None,
         limit: int = 10, mode: str = "hybrid",
+        predicate: str | None = None, doc_id: str | None = None,
+        min_confidence: float | None = None,
     ):
         with conn() as c:
             hits = search.search(
                 c, q, app.state.settings, app.state.embedder,
                 as_of=as_of, known_at=known_at, limit=limit, mode=mode,
+                predicate=predicate, doc_id=doc_id, min_confidence=min_confidence,
             )
         return [h.as_dict() for h in hits]
+
+    @app.get("/search/graph")
+    def search_graph(
+        q: str, as_of: str | None = None, known_at: str | None = None,
+        limit: int = 10, hops: int = 1,
+    ):
+        with conn() as c:
+            return search.search_graph(
+                c, q, app.state.settings, app.state.embedder,
+                as_of=as_of, known_at=known_at, limit=limit, hops=hops,
+            )
 
     @app.get("/facts/{fact_id}/history")
     def fact_hist(fact_id: int):
@@ -379,7 +393,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise HTTPException(404, f"No document {doc_id}")
             facts = c.execute(
                 "SELECT id, subject, predicate, object, evidence, valid_from, valid_to, "
-                "confidence, status, supersedes, recorded_at "
+                "confidence, status, supersedes, recorded_at, evidence_offset, section "
                 "FROM pro_facts WHERE doc_id = %s ORDER BY id",
                 (doc_id,),
             ).fetchall()
@@ -403,8 +417,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                  "valid_to": vt.isoformat() if vt else None,
                  "confidence": conf, "status": st, "supersedes": sup,
                  "corroboration": counts.get(i, 0),
+                 "evidence_offset": off, "section": sec,
                  "recorded_at": rec.isoformat()}
-                for i, s, p, o, ev, vf, vt, conf, st, sup, rec in facts
+                for i, s, p, o, ev, vf, vt, conf, st, sup, rec, off, sec in facts
             ],
         }
 
@@ -412,6 +427,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def corroboration(limit: int = 100):
         with conn() as c:
             return db.corroboration_list(c, limit)
+
+    @app.get("/inferred")
+    def inferred(limit: int = 100):
+        from . import reasoning
+
+        with conn() as c:
+            return reasoning.inferred_list(c, limit)
+
+    @app.post("/infer")
+    def infer():
+        from . import reasoning
+
+        with conn() as c:
+            return reasoning.infer_relations(c)
+
+    @app.get("/validate")
+    def validate():
+        from . import reasoning
+
+        with conn() as c:
+            return reasoning.validate_triples(c)
+
+    @app.post("/resolve/semantic")
+    def resolve_semantic(threshold: float = 0.90, limit: int = 500):
+        from . import resolve
+
+        with conn() as c:
+            return resolve.semantic_aliases(
+                c, app.state.embedder, app.state.settings, threshold, limit
+            )
 
     @app.get("/events")
     async def event_stream(request: Request, after_id: int = 0):

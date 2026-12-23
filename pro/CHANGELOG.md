@@ -178,5 +178,21 @@
   communities run over true entities. **Consistent entity typing** — predicate
   context (`ontology.PREDICATE_TYPES`) infers subject/object types (e.g. `treats` →
   Treatment/Disease) in the regex tier and write path instead of blanket `Concept`.
+- Knowledge-graph reasoning & retrieval: rule-based **link prediction**
+  (`reasoning.infer_relations`) materializes transitive (`part_of`), symmetric
+  (`associated_with`), and inverse (`part_of`→`has_part`) edges into `pro_inferred`
+  — separate from extracted facts, each with its rule + supporting fact ids.
+  **Domain/range validation** (`reasoning.validate_triples`) flags ill-typed triples
+  against `PREDICATE_TYPES`. **Graph cache** — `analytics.build_graph` is cached by a
+  cheap data signature (fact/review/entity/alias counts + max ids) so analytics and
+  the impact queue stop rebuilding it per call; cleared on truncate; export copies
+  before mutating. **Graph-aware retrieval** — `search.search_graph` returns hybrid
+  seeds plus the surrounding subgraph (hops); faceted filters (predicate / doc_id /
+  min_confidence) on search. **Semantic entity resolution** (`resolve.semantic_aliases`)
+  proposes review aliases for embedding-similar entities trigram misses (same type,
+  version-digit safe, never auto-merge). **Evidence provenance** — `evidence_offset`
+  + `section` stored per fact (located in the source markdown at write time).
+  New CLI: `infer`, `inferred`, `validate`, `resolve-semantic`; new API: `/inferred`,
+  `/infer`, `/validate`, `/search/graph`, `/resolve/semantic`, search facets.
 - Tests: 9 pure unit + Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.

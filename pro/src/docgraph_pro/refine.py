@@ -221,7 +221,7 @@ def refine_document(
             for e in new_rels
         ])]
         added, _, new_confs, new_anchors = _write_doc(
-            conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emit
+            conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emit, md=md
         )
 
     # 5) metrics

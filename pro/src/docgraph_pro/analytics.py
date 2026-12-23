@@ -8,6 +8,7 @@ over true entities instead of being skewed by value leaves.
 
 import json
 import re
+from collections import OrderedDict
 
 import networkx as nx
 
@@ -16,6 +17,25 @@ from .resolve import norm_name
 from .search import _rows_to_hits
 
 _VALUE_LEAF = re.compile(r"^\s*(\d|([0-9]{4}-[0-9]{2}-[0-9]{2}))")
+
+# Version-keyed graph cache: analytics rebuild the visible graph on every call,
+# which is wasteful when nothing changed. Cache keyed by a cheap data signature
+# (fact/review/entity/alias counts + max ids) so repeated calls reuse the graph.
+_GRAPH_CACHE: OrderedDict = OrderedDict()
+_GRAPH_CACHE_MAX = 4
+
+
+def clear_graph_cache() -> None:
+    _GRAPH_CACHE.clear()
+
+
+def _graph_signature(conn, as_of, known_at) -> tuple:
+    row = conn.execute(
+        "SELECT (SELECT count(*) FROM pro_facts), (SELECT coalesce(max(id),0) FROM pro_facts),"
+        " (SELECT count(*) FROM pro_reviews), (SELECT coalesce(max(id),0) FROM pro_reviews),"
+        " (SELECT count(*) FROM pro_entities), (SELECT count(*) FROM pro_aliases)"
+    ).fetchone()
+    return (as_of, known_at, *row)
 
 
 def visible_facts(conn, as_of: str | None = None, known_at: str | None = None):
@@ -34,6 +54,21 @@ def entity_names(conn) -> set[str]:
 
 
 def build_graph(conn, as_of: str | None = None, known_at: str | None = None) -> nx.MultiDiGraph:
+    """Visible fact graph, cached by data signature. Callers that mutate the graph
+    (e.g. export_graphml) must copy it first; read-only analytics may share it."""
+    sig = _graph_signature(conn, as_of, known_at)
+    cached = _GRAPH_CACHE.get(sig)
+    if cached is not None:
+        _GRAPH_CACHE.move_to_end(sig)
+        return cached
+    g = _build_graph_uncached(conn, as_of, known_at)
+    _GRAPH_CACHE[sig] = g
+    while len(_GRAPH_CACHE) > _GRAPH_CACHE_MAX:
+        _GRAPH_CACHE.popitem(last=False)
+    return g
+
+
+def _build_graph_uncached(conn, as_of, known_at) -> nx.MultiDiGraph:
     facts = visible_facts(conn, as_of, known_at)
     names = entity_names(conn)
     subjects = {norm_name(h.subject) for h in facts}
@@ -147,7 +182,7 @@ def export_json(conn, out: str, as_of=None, known_at=None) -> int:
 
 
 def export_graphml(conn, out: str, as_of=None, known_at=None) -> int:
-    g = build_graph(conn, as_of, known_at)
+    g = build_graph(conn, as_of, known_at).copy()  # mutate a copy, not the cache
     # GraphML only supports scalar attribute values; serialize lists/dicts (e.g.
     # the literal attributes attached to entity nodes) to JSON strings.
     for _, d in g.nodes(data=True):

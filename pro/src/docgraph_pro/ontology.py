@@ -81,6 +81,12 @@ def predicate_type(predicate: str, role: str = "subject") -> str:
     return pair[0] if role == "subject" else pair[1]
 
 
+# Reasoning rules over the predicate vocabulary.
+TRANSITIVE = frozenset({"part_of"})
+SYMMETRIC = frozenset({"associated_with"})
+INVERSE = {"part_of": "has_part"}
+
+
 def _yaml_list(text: str, key: str) -> tuple[str, ...]:
     m = re.search(rf"{key}:\s*\[([^\]]*)\]", text)
     if not m:

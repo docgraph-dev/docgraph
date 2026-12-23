@@ -599,6 +599,73 @@ def corroboration(ctx: typer.Context, limit: int = typer.Option(50, "--limit"),
 
 
 @app.command()
+def infer(ctx: typer.Context, as_json: bool = typer.Option(False, "--json")):
+    """Derive new edges by transitive/symmetric/inverse rules (stored separately)."""
+    from . import db, reasoning
+
+    with db.connection(_settings(ctx)) as conn:
+        new = reasoning.infer_relations(conn)
+    if as_json:
+        print(jsonlib.dumps(new, indent=2))
+        return
+    for r in new:
+        print(f"[{r['rule']}] {r['subject']} —{r['predicate']}→ {r['object']}")
+    print(f"{len(new)} new inferred edge(s)")
+
+
+@app.command()
+def inferred(ctx: typer.Context, limit: int = typer.Option(50, "--limit"),
+             as_json: bool = typer.Option(False, "--json")):
+    """List derived (inferred) edges and their supporting facts."""
+    from . import db, reasoning
+
+    with db.connection(_settings(ctx)) as conn:
+        rows = reasoning.inferred_list(conn, limit)
+    if as_json:
+        print(jsonlib.dumps(rows, indent=2))
+        return
+    for r in rows:
+        print(f"#{r['id']} [{r['rule']}] {r['subject']} —{r['predicate']}→ {r['object']}  "
+              f"(support {r['support_facts']})")
+    print(f"{len(rows)} inferred edge(s)")
+
+
+@app.command()
+def validate(ctx: typer.Context, as_json: bool = typer.Option(False, "--json")):
+    """Flag ill-typed triples against the ontology's predicate domains/ranges."""
+    from . import db, reasoning
+
+    with db.connection(_settings(ctx)) as conn:
+        rows = reasoning.validate_triples(conn)
+    if as_json:
+        print(jsonlib.dumps(rows, indent=2))
+        return
+    for r in rows:
+        print(f"#{r['fact_id']} {r['subject']} —{r['predicate']}→ {r['object']}: "
+              f"{'; '.join(r['issues'])}")
+    print(f"{len(rows)} suspect triple(s)")
+
+
+@app.command(name="resolve-semantic")
+def resolve_semantic(ctx: typer.Context, threshold: float = typer.Option(0.90, "--threshold"),
+                     limit: int = typer.Option(500, "--limit"),
+                     as_json: bool = typer.Option(False, "--json")):
+    """Propose review aliases for semantically similar entities (embedding-based)."""
+    from . import db, resolve
+    from .embeddings import get_embedder
+
+    settings = _settings(ctx)
+    with db.connection(settings) as conn:
+        rows = resolve.semantic_aliases(conn, get_embedder(settings), settings, threshold, limit)
+    if as_json:
+        print(jsonlib.dumps(rows, indent=2))
+        return
+    for r in rows:
+        print(f"{r['alias']} → {r['candidate']} (cosine {r['similarity']})")
+    print(f"{len(rows)} semantic alias candidate(s) — approve with `pro alias-approve`")
+
+
+@app.command()
 def feedback(ctx: typer.Context, limit: int = typer.Option(50, "--limit"),
              as_json: bool = typer.Option(False, "--json")):
     """Correction feedback log (human + judge verdicts) — the self-learning fuel."""

@@ -62,15 +62,31 @@ def _rows_to_hits(rows) -> list[Hit]:
     ]
 
 
-def text_search(conn, query: str, as_of: str | None, known_at: str | None, limit: int) -> list[Hit]:
+def _facet_sql(p: dict, predicate, doc_id, min_confidence) -> str:
+    extra = ""
+    if predicate:
+        extra += " AND f.predicate = %(predicate)s"
+        p["predicate"] = predicate
+    if doc_id:
+        extra += " AND f.doc_id = %(fdoc)s"
+        p["fdoc"] = doc_id
+    if min_confidence is not None:
+        extra += " AND f.confidence >= %(min_conf)s"
+        p["min_conf"] = min_confidence
+    return extra
+
+
+def text_search(conn, query: str, as_of: str | None, known_at: str | None, limit: int,
+                *, predicate=None, doc_id=None, min_confidence=None) -> list[Hit]:
     p = db.defaults(conn, as_of, known_at)
+    extra = _facet_sql(p, predicate, doc_id, min_confidence)
     rows = conn.execute(
         f"""
         {db.CHAIN_CTE}
         SELECT {db.FACT_COLUMNS}, ts_rank_cd(f.tsv, q) AS rank
         FROM pro_facts f, websearch_to_tsquery('english', %(query)s) q
         {db.VISIBILITY}
-          AND f.tsv @@ q
+          AND f.tsv @@ q {extra}
         ORDER BY rank DESC, f.id
         LIMIT %(limit)s
         """,
@@ -83,16 +99,18 @@ def text_search(conn, query: str, as_of: str | None, known_at: str | None, limit
 
 
 def vector_search(
-    conn, query_vec: list[float], as_of: str | None, known_at: str | None, limit: int
+    conn, query_vec: list[float], as_of: str | None, known_at: str | None, limit: int,
+    *, predicate=None, doc_id=None, min_confidence=None,
 ) -> list[Hit]:
     p = db.defaults(conn, as_of, known_at)
+    extra = _facet_sql(p, predicate, doc_id, min_confidence)
     rows = conn.execute(
         f"""
         {db.CHAIN_CTE}
         SELECT {db.FACT_COLUMNS}, (v.vec <=> %(qvec)s::vector) AS dist
         FROM pro_fact_vectors v
         JOIN pro_facts f ON f.id = v.fact_id
-        {db.VISIBILITY}
+        {db.VISIBILITY} {extra}
         ORDER BY v.vec <=> %(qvec)s::vector
         LIMIT %(limit)s
         """,
@@ -114,23 +132,27 @@ def search(
     known_at: str | None = None,
     limit: int = 10,
     mode: str = "hybrid",
+    predicate=None,
+    doc_id=None,
+    min_confidence=None,
 ) -> list[Hit]:
+    facets = dict(predicate=predicate, doc_id=doc_id, min_confidence=min_confidence)
     if mode == "text":
-        hits = text_search(conn, query, as_of, known_at, limit)
+        hits = text_search(conn, query, as_of, known_at, limit, **facets)
         for h in hits:
             h.score = h.text_rank or 0.0
         return hits
 
     qvec = embed_cached(conn, embedder, [query], settings.embed_batch)[text_sha(query)]
     if mode == "vector":
-        hits = vector_search(conn, qvec, as_of, known_at, limit)
+        hits = vector_search(conn, qvec, as_of, known_at, limit, **facets)
         for h in hits:
             h.score = 1.0 - (h.vector_distance or 0.0)
         return hits
 
     overfetch = max(limit * 4, 40)
-    thits = text_search(conn, query, as_of, known_at, overfetch)
-    vhits = vector_search(conn, qvec, as_of, known_at, overfetch)
+    thits = text_search(conn, query, as_of, known_at, overfetch, **facets)
+    vhits = vector_search(conn, qvec, as_of, known_at, overfetch, **facets)
     fused = rrf_fuse([[h.id for h in thits], [h.id for h in vhits]], settings.rrf_k)
     by_id = {h.id: h for h in thits + vhits}
     for h in thits:
@@ -144,3 +166,42 @@ def search(
         h.score = fused[fid]
         out.append(h)
     return out
+
+
+def search_graph(
+    conn,
+    query: str,
+    settings: Settings,
+    embedder: Embedder,
+    *,
+    as_of: str | None = None,
+    known_at: str | None = None,
+    limit: int = 10,
+    hops: int = 1,
+) -> dict:
+    """Graph-aware retrieval: hybrid seed facts plus the surrounding subgraph.
+
+    Expands the seed entities by `hops` over the visible fact graph and returns the
+    facts within that neighborhood as connecting evidence — retrieval that uses
+    graph topology, not just text/vector similarity."""
+    from . import analytics
+
+    seeds = search(conn, query, settings, embedder, as_of=as_of, known_at=known_at, limit=limit)
+    nodes = {h.subject for h in seeds} | {h.object for h in seeds}
+    g = analytics.build_graph(conn, as_of, known_at)
+    frontier = set(nodes)
+    for _ in range(max(0, hops)):
+        nxt = set()
+        for n in frontier:
+            if n in g:
+                nxt.update(g.successors(n))
+                nxt.update(g.predecessors(n))
+        nxt -= nodes
+        nodes |= nxt
+        frontier = nxt
+    related = [
+        h.as_dict() for h in analytics.visible_facts(conn, as_of, known_at)
+        if h.subject in nodes and h.object in nodes
+    ]
+    return {"seeds": [h.as_dict() for h in seeds], "entities": sorted(nodes),
+            "related": related, "hops": hops}

@@ -281,6 +281,18 @@ correction, and measures/promotes better configurations — all append-only and 
   communities run over true entities instead of being skewed by values.
 - **Consistent entity typing** — predicate context infers types (`treats` → Treatment/Disease,
   `located_in` → …/Location) in the regex tier and write path, not blanket `Concept`.
+- **Reasoning** — rule-based link prediction (transitive `part_of`, symmetric
+  `associated_with`, inverse `has_part`) materializes *derived* edges in `pro_inferred`
+  with their rule + supporting facts, separate from extracted facts. Domain/range
+  validation flags ill-typed triples. `pro infer` / `pro inferred` / `pro validate`.
+- **Graph-aware retrieval** — `GET /search/graph` returns hybrid seeds plus the surrounding
+  subgraph (multi-hop); search supports faceted filters (predicate / doc / min-confidence).
+- **Semantic entity resolution** — `pro resolve-semantic` proposes review aliases for
+  embedding-similar entities that trigram misses (e.g. "heart attack" ↔ "myocardial
+  infarction"); same-type, version-digit safe, never an auto-merge.
+- **Evidence provenance** — each fact records its source char offset + section heading.
+- **Fast analytics** — the visible graph is cached by data signature, so PageRank /
+  communities / paths / impact-review reuse it instead of rebuilding per call.
 
 ## What Pro adds over core
 

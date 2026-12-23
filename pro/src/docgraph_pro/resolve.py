@@ -181,3 +181,49 @@ def merge_entities(conn, src: str, dst: str, actor: str = "cli") -> int:
     if not s or not d:
         raise SystemExit("Both source and destination entities must exist.")
     return merge_entities_by_id(conn, s[0], d[0], actor)
+
+
+def semantic_aliases(conn, embedder, settings, threshold: float = 0.90,
+                     limit: int = 500) -> list[dict]:
+    """Propose merges for semantically similar entities that trigram misses
+    (e.g. 'myocardial infarction' vs 'heart attack'). Embeds canonical names,
+    compares cosine similarity within the same entity type, and creates REVIEW
+    aliases (source='review') for mergeable pairs above threshold — never an
+    auto-merge. Version-digit blocking still applies. On-demand mining."""
+    import numpy as np
+
+    from . import db
+    from .embeddings import embed_cached, text_sha
+
+    rows = conn.execute(
+        "SELECT id, canonical, type FROM pro_entities ORDER BY id LIMIT %s", (limit,)
+    ).fetchall()
+    if len(rows) < 2:
+        return []
+    names = [r[1] for r in rows]
+    vecs = embed_cached(conn, embedder, names, settings.embed_batch)
+    mat = np.array([vecs[text_sha(n)] for n in names], dtype=float)
+    mat = mat / (np.linalg.norm(mat, axis=1, keepdims=True) + 1e-9)
+    sim = mat @ mat.T
+    proposed = []
+    for i in range(len(rows)):
+        for j in range(i + 1, len(rows)):
+            if rows[i][2] != rows[j][2]:  # same type only
+                continue
+            s = float(sim[i, j])
+            if s < threshold:
+                continue
+            ni, nj = norm_name(names[i]), norm_name(names[j])
+            if not mergeable(ni, nj) or _lookup(conn, nj):
+                continue
+            conn.execute(
+                "INSERT INTO pro_aliases(alias, entity_id, source) VALUES (%s,%s,'review') "
+                "ON CONFLICT DO NOTHING",
+                (nj, rows[i][0]),
+            )
+            db.audit(conn, "semantic_alias_candidate",
+                     {"alias": nj, "candidate": names[i], "similarity": round(s, 3)}, "resolver")
+            proposed.append({"alias": names[j], "candidate": names[i],
+                             "similarity": round(s, 3)})
+    conn.commit()
+    return proposed

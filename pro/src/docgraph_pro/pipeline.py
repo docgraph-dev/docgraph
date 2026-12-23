@@ -472,7 +472,7 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
         emit("write", doc_id, str(p))
         try:
             n, ent_new, confs, anchors = _write_doc(
-                conn, doc_id, sha, p, meta, xs, emb, settings, predicates, emit
+                conn, doc_id, sha, p, meta, xs, emb, settings, predicates, emit, md=md
             )
             ti = tier_info.get(doc_id, {})
             metrics = db.record_doc_metrics(
@@ -523,7 +523,7 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
     return reports
 
 
-def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emit=None):
+def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emit=None, md=None):
     conn.execute(
         "INSERT INTO pro_documents(id, sha256, path, title, doc_type, meta) "
         "VALUES (%s,%s,%s,%s,%s,%s::jsonb) "
@@ -563,7 +563,9 @@ def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emi
                 subject_known=not created,
                 has_valid_from=vf is not None,
             )
-            rows.append((subject, r.predicate, object_, r.evidence, vf, sup, conf))
+            offset, section = evidence.locate(md, r.evidence) if md else (None, None)
+            rows.append((subject, r.predicate, object_, r.evidence, vf, sup, conf,
+                         offset, section))
             confs.append(conf)
             ev_tokens = evidence.tokens(evidence.norm(r.evidence))
             anchors.append(
@@ -577,14 +579,16 @@ def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emi
 
     ids = [r[0] for r in conn.execute(
         "INSERT INTO pro_facts "
-        "(doc_id, subject, predicate, object, evidence, valid_from, status, supersedes, confidence) "
-        "SELECT %s, s, p, o, e, vf, 'candidate', sup, conf "
+        "(doc_id, subject, predicate, object, evidence, valid_from, status, supersedes, "
+        "confidence, evidence_offset, section) "
+        "SELECT %s, s, p, o, e, vf, 'candidate', sup, conf, off, sec "
         "FROM unnest(%s::text[], %s::text[], %s::text[], %s::text[], %s::date[], "
-        "%s::bigint[], %s::real[]) AS t(s,p,o,e,vf,sup,conf) RETURNING id",
+        "%s::bigint[], %s::real[], %s::int[], %s::text[]) "
+        "AS t(s,p,o,e,vf,sup,conf,off,sec) RETURNING id",
         (doc_id,
          [r[0] for r in rows], [r[1] for r in rows], [r[2] for r in rows],
          [r[3] for r in rows], [r[4] for r in rows], [r[5] for r in rows],
-         [r[6] for r in rows]),
+         [r[6] for r in rows], [r[7] for r in rows], [r[8] for r in rows]),
     ).fetchall()]
 
     texts = [f"{r[0]} {r[1]} {r[2]}" for r in rows]

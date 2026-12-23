@@ -35,6 +35,23 @@ def coverage(claim: str, evidence_tokens: set[str]) -> float:
     return len(claim_tokens & evidence_tokens) / len(claim_tokens)
 
 
+def locate(md: str, evidence: str) -> tuple[int | None, str | None]:
+    """Best-effort source provenance: the char offset of the evidence quote in the
+    document and the nearest preceding section heading. None when not found."""
+    if not md or not evidence:
+        return None, None
+    idx = md.find(evidence)
+    if idx < 0:
+        m = re.search(re.escape(evidence).replace(r"\ ", r"\s+"), md)
+        idx = m.start() if m else -1
+    if idx < 0:
+        return None, None
+    section = None
+    for m in re.finditer(r"^#{1,6}\s+(.+)$", md[:idx], re.M):
+        section = m.group(1).strip()
+    return idx, section
+
+
 def passes_gate(subject: str, object_: str, evidence: str, chunk_norm: str) -> bool:
     ev_norm = norm(evidence)
     if len(evidence.strip()) < MIN_EVIDENCE_CHARS:

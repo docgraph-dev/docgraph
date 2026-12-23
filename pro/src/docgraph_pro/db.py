@@ -63,6 +63,8 @@ CREATE TABLE IF NOT EXISTS pro_facts (
     status TEXT NOT NULL DEFAULT 'candidate',
     supersedes BIGINT REFERENCES pro_facts(id),
     confidence REAL NOT NULL DEFAULT 0.5,
+    evidence_offset INT,
+    section TEXT,
     tsv tsvector GENERATED ALWAYS AS (
         to_tsvector('english',
             coalesce(subject, '') || ' ' || coalesce(predicate, '') || ' ' ||
@@ -299,6 +301,18 @@ CREATE TABLE IF NOT EXISTS pro_corroboration (
     UNIQUE (fact_id, doc_id, evidence)
 );
 CREATE INDEX IF NOT EXISTS idx_corroboration_fact ON pro_corroboration (fact_id);
+
+CREATE TABLE IF NOT EXISTS pro_inferred (
+    id BIGSERIAL PRIMARY KEY,
+    subject TEXT NOT NULL,
+    predicate TEXT NOT NULL,
+    object TEXT NOT NULL,
+    rule TEXT NOT NULL,
+    support_facts JSONB NOT NULL DEFAULT '[]',
+    confidence REAL NOT NULL DEFAULT 0.5,
+    recorded_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (subject, predicate, object)
+);
 """
 
 # Effective status at known_at: latest review wins, else the fact's own status.
@@ -543,6 +557,10 @@ def migrate(conn: Connection, dim: int) -> None:
         conn.execute(
             f"ALTER TABLE pro_ml_routing ADD COLUMN IF NOT EXISTS {col} {ddl}"
         )
+    for col, ddl in (("evidence_offset", "INT"), ("section", "TEXT")):
+        conn.execute(
+            f"ALTER TABLE pro_facts ADD COLUMN IF NOT EXISTS {col} {ddl}"
+        )
     conn.execute(
         "INSERT INTO pro_settings(key, value) VALUES ('vector_dim', %s) "
         "ON CONFLICT (key) DO NOTHING",
@@ -595,9 +613,12 @@ def truncate_all(conn: Connection) -> None:
         "pro_queue, pro_jobs, pro_workers, pro_doc_metrics, pro_stage_times, "
         "pro_feedback, pro_contradictions, pro_learned_aliases, pro_examples, "
         "pro_evaluations, pro_champions, pro_routing, pro_ml_routing, "
-        "pro_conf_calibration, pro_corroboration RESTART IDENTITY CASCADE"
+        "pro_conf_calibration, pro_corroboration, pro_inferred RESTART IDENTITY CASCADE"
     )
     conn.commit()
+    from . import analytics  # lazy: analytics imports db
+
+    analytics.clear_graph_cache()
 
 
 def record_doc_metrics(conn, doc_id: str, kind: str, proposed: int, kept: int,
