@@ -1075,7 +1075,7 @@ async function openDrawer(docId) {
   const body = $("d-body");
   body.innerHTML = '<p class="stage">loading…</p>';
   $("drawer").classList.add("open");
-  let g = null, mets = null, usage = null;
+  let g = null, mets = null, usage = null, vers = null;
   try {
     const r = await fetch("/documents/" + encodeURIComponent(docId) + "/graph");
     if (r.ok) g = await r.json();
@@ -1088,6 +1088,10 @@ async function openDrawer(docId) {
     const ur = await fetch("/documents/" + encodeURIComponent(docId) + "/usage");
     if (ur.ok) usage = await ur.json();
   } catch (_) { /* no usage yet */ }
+  try {
+    const vr = await fetch("/documents/" + encodeURIComponent(docId) + "/versions");
+    if (vr.ok) vers = await vr.json();
+  } catch (_) { /* no lineage yet */ }
   let html = "";
   if (d) {
     html += '<h3>Run status</h3><div class="meta">' +
@@ -1111,6 +1115,7 @@ async function openDrawer(docId) {
       "<span>ingested</span><b>" + esc(fmtT(g.document.ingested_at)) + "</b></div>";
     html += metricsPanel(docId, mets);
     html += usagePanel(usage);
+    html += versionsPanel(vers, docId);
     html += "<h3>Entities (" + g.entities.length + ")</h3><div class='ents'>" +
       (g.entities.map((e) => "<span class='ent'>" + esc(e.name) +
         " <small>" + esc(e.type) + "</small></span>").join("") || "<span class='stage'>none</span>") +
@@ -1136,8 +1141,12 @@ async function openDrawer(docId) {
     html += "<p class='stage'>No graph yet — this document was " + esc(d.status) + ".</p>";
     html += metricsPanel(docId, mets);
     html += usagePanel(usage);
+    html += versionsPanel(vers, docId);
   }
   body.innerHTML = html;
+  body.querySelectorAll("tr[data-version-doc]").forEach((tr) => {
+    tr.addEventListener("click", () => openDrawer(tr.dataset.versionDoc));
+  });
   const rb = document.getElementById("refine-btn");
   if (rb) rb.addEventListener("click", async () => {
     rb.disabled = true; rb.textContent = "refining…";
@@ -1250,6 +1259,35 @@ function usagePanel(u) {
       "<td class='time'>" + fmtN(s.prompt_tokens) + "</td>" +
       "<td class='time'>" + fmtN(s.completion_tokens) + "</td>" +
       "<td class='time'><b>" + fmtN(s.total_tokens) + "</b></td></tr>";
+  }
+  h += "</tbody></table></div>";
+  return h;
+}
+
+function versionsPanel(v, currentId) {
+  let h = "<h3>Version history</h3>";
+  if (!v || !v.versions || !v.versions.length)
+    return h + "<p class='stage'>No lineage recorded.</p>";
+  if (v.versions.length < 2)
+    return h + "<p class='stage'>Single version" +
+      (v.source_uri ? " · source <b>" + esc(v.source_uri) + "</b>" : "") +
+      " — updates to this source will appear here as linked versions.</p>";
+  h += "<div class='meta' style='margin-bottom:8px'><span>source</span><b>" +
+    esc(v.source_uri || "—") + "</b><span>versions</span><b>" + v.versions.length + "</b></div>";
+  h += "<div class='tablewrap'><table style='min-width:0'><thead><tr>" +
+    "<th>ver</th><th>document</th><th>facts</th><th>ingested</th><th></th>" +
+    "</tr></thead><tbody>";
+  for (const x of v.versions) {
+    const cur = x.id === currentId;
+    h += "<tr data-version-doc='" + esc(x.id) + "' style='cursor:pointer" +
+      (cur ? ";background:#eff6ff" : "") + "'>" +
+      "<td class='time'>v" + x.version + "</td>" +
+      "<td><div class='doc'>" + esc(x.title || x.id) + "</div>" +
+      "<div class='path'>" + esc(x.id) + "</div></td>" +
+      "<td class='time'>" + x.facts + "</td>" +
+      "<td class='time'>" + fmtT(x.ingested_at) + "</td>" +
+      "<td>" + (cur ? "<span class='badge done'>viewing</span>" :
+        (x.superseded_by ? "<span class='badge'>superseded</span>" : "")) + "</td></tr>";
   }
   h += "</tbody></table></div>";
   return h;

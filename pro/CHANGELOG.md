@@ -360,5 +360,25 @@
   (blocks batches on prose — re-enable only with GPU NER). Supersession lookups
   stay index-assisted via trigram GIN on documents(title/meta); facts(object)
   indexed for ego expansion.
+- Version lineage + near-real-time SharePoint (user: versions/temporal are
+  absolutely critical): **stable source identity** — every ingestion gets a
+  `source_uri` (SharePoint `sp:<source>:<relpath>`; normalized file path for
+  folder/CLI ingests) carried through queue → worker → `pro_documents`
+  (`version`, `superseded_by`, `source_modified` columns). A content change at
+  the same source ingests as a linked **new version whose facts auto-supersede**
+  the prior versions' matching (subject, predicate) facts — append-only, current
+  queries see the latest version, `as_of`/`known_at` reconstruct every past
+  state; re-ingesting identical content never bumps the version, re-ingesting an
+  old version never supersedes newer ones. `valid_from` defaults to the remote
+  modification date when the document has no explicit effective date. Surfaces:
+  `GET /documents/{id}/versions`, `pro versions`, drawer **Version history**
+  panel (click-through between versions). **Near-real-time sync**: Graph change
+  notifications — `GraphClient.subscribe/renew_subscription`,
+  `POST /sharepoint/notifications` receiver (validationToken handshake,
+  per-source `clientState` secret, password-gate exempt, fire-and-forget delta
+  sync with BaseException guard), `pro sharepoint-subscribe`, watch loop
+  auto-subscribes/renews (<24 h left) via `DOCGRAPH_SP_WEBHOOK_URL` and
+  delta-polls every **60 s** (was 3600) as the safety net; On-Prem polls only.
+  `sharepoint-watch` service enabled in both compose files.
 - Tests: 9 pure unit + Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.

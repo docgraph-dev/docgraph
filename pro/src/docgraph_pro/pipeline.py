@@ -369,9 +369,13 @@ def ingest_paths(
         emb = embedder or get_embedder(settings)
         predicates = confidence.load_predicates()
         ontology = Ontology.load()
+        # stable source identity for direct ingests: the normalized file path,
+        # so editing a file and re-ingesting creates a linked version
+        source_info = {d: (str(p).replace("\\", "/"), None) for p, _, _, d in pending}
         reports.extend(
             _process_batch(conn, pending, settings, emb, llm, predicates, ontology,
-                           emit, started, note, run_id=events.run_id if events else "")
+                           emit, started, note, run_id=events.run_id if events else "",
+                           source_info=source_info)
         )
         if any(r.status == "ingested" and r.facts for r in reports):
             # fresh planner stats immediately after bulk writes; without this the
@@ -382,10 +386,11 @@ def ingest_paths(
 
 
 def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit, started, note,
-                   run_id=""):
+                   run_id="", source_info=None):
     """Shared parallel phases (metadata -> extract -> resolve/write), used by both
     direct ingest and queue workers. emit(stage, doc_id, path, **detail) routes
-    events to the right run/job."""
+    events to the right run/job. source_info maps doc_id -> (source_uri,
+    source_modified) for version lineage."""
     reports: list[IngestReport] = []
     path_by_doc = {d: str(p) for p, _, _, d in pending}
     from . import learning
@@ -610,9 +615,11 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
         emit("write", doc_id, str(p))
         try:
             # the only token-consuming call inside _write_doc is embedding
+            uri, smod = (source_info or {}).get(doc_id, (None, None))
             with cost.attribute(doc_id, "embed"):
                 n, ent_new, confs, anchors = _write_doc(
-                    conn, doc_id, sha, p, meta, xs, emb, settings, predicates, emit, md=md
+                    conn, doc_id, sha, p, meta, xs, emb, settings, predicates, emit, md=md,
+                    source_uri=uri, source_modified=smod
                 )
             ti = tier_info.get(doc_id, {})
             metrics = db.record_doc_metrics(
@@ -690,17 +697,61 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
     return reports
 
 
-def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emit=None, md=None):
+def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emit=None, md=None,
+               source_uri=None, source_modified=None):
+    # Version lineage: same source + new content -> a new version whose facts
+    # supersede the prior versions' matching facts. Re-ingesting identical
+    # content (same doc_id) keeps its version; re-ingesting an OLD version never
+    # supersedes newer ones (prior = strictly lower versions). Fact rows are
+    # never mutated — supersession is a pointer on the new fact and visibility
+    # resolves current truth; as_of/known_at reconstruct every past state.
+    version = 1
+    prior_ids: list[str] = []
+    prev_latest = None
+    existing = conn.execute(
+        "SELECT version FROM pro_documents WHERE id = %s", (doc_id,)
+    ).fetchone()
+    if existing:
+        version = existing[0]
+        if source_uri:
+            prior_ids = [r[0] for r in conn.execute(
+                "SELECT id FROM pro_documents WHERE source_uri = %s AND id <> %s "
+                "AND version < %s", (source_uri, doc_id, version),
+            ).fetchall()]
+    elif source_uri:
+        row = conn.execute(
+            "SELECT id, version FROM pro_documents WHERE source_uri = %s AND id <> %s "
+            "ORDER BY version DESC, ingested_at DESC LIMIT 1",
+            (source_uri, doc_id),
+        ).fetchone()
+        if row:
+            prev_latest, version = row[0], row[1] + 1
+            prior_ids = [r[0] for r in conn.execute(
+                "SELECT id FROM pro_documents WHERE source_uri = %s AND id <> %s "
+                "AND version < %s", (source_uri, doc_id, version),
+            ).fetchall()]
     conn.execute(
-        "INSERT INTO pro_documents(id, sha256, path, title, doc_type, meta) "
-        "VALUES (%s,%s,%s,%s,%s,%s::jsonb) "
+        "INSERT INTO pro_documents(id, sha256, path, title, doc_type, meta, "
+        "source_uri, version, source_modified) "
+        "VALUES (%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s) "
         "ON CONFLICT (id) DO UPDATE SET sha256=EXCLUDED.sha256, path=EXCLUDED.path, "
-        "title=EXCLUDED.title, doc_type=EXCLUDED.doc_type, meta=EXCLUDED.meta",
+        "title=EXCLUDED.title, doc_type=EXCLUDED.doc_type, meta=EXCLUDED.meta, "
+        "source_uri=COALESCE(EXCLUDED.source_uri, pro_documents.source_uri), "
+        "source_modified=COALESCE(EXCLUDED.source_modified, pro_documents.source_modified)",
         (doc_id, sha, str(path), meta.title, meta.doc_type,
-         json.dumps(meta.model_dump(mode="json"))),
+         json.dumps(meta.model_dump(mode="json")), source_uri, version, source_modified),
     )
-    old_ids = _superseded_doc_ids(conn, doc_id, meta)
+    if prev_latest:
+        conn.execute(
+            "UPDATE pro_documents SET superseded_by = %s WHERE id = %s",
+            (doc_id, prev_latest),
+        )
+        db.audit(conn, "version", {"doc_id": doc_id, "source_uri": source_uri,
+                                   "version": version, "supersedes_doc": prev_latest})
+    old_ids = sorted(set(_superseded_doc_ids(conn, doc_id, meta)) | set(prior_ids))
     vf = meta.effective_from
+    if vf is None and source_modified is not None and hasattr(source_modified, "date"):
+        vf = source_modified.date()
 
     seen: set[tuple] = set()
     rows: list[tuple] = []

@@ -98,6 +98,23 @@ services:
     deploy:
       replicas: ${WORKER_REPLICAS:-4}
 
+  # Near-real-time SharePoint: 60s delta polling + webhook subscription renewal
+  # (DOCGRAPH_SP_WEBHOOK_URL = public https://<host>/sharepoint/notifications).
+  sharepoint-watch:
+    image: docgraph-pro:latest
+    environment:
+      DOCGRAPH_PRO_DSN: ${DOCGRAPH_PRO_DSN}
+      DOCGRAPH_PRO_UPLOAD_DIR: /data/uploads
+      DOCGRAPH_SP_TENANT_ID: ${DOCGRAPH_SP_TENANT_ID:-}
+      DOCGRAPH_SP_CLIENT_ID: ${DOCGRAPH_SP_CLIENT_ID:-}
+      DOCGRAPH_SP_CLIENT_SECRET: ${DOCGRAPH_SP_CLIENT_SECRET:-}
+      DOCGRAPH_SP_TOKEN: ${DOCGRAPH_SP_TOKEN:-}
+      DOCGRAPH_SP_WEBHOOK_URL: ${DOCGRAPH_SP_WEBHOOK_URL:-}
+    volumes:
+      - uploads:/data/uploads
+    restart: unless-stopped
+    command: ["docgraph-pro", "sharepoint-watch", "--interval", "60"]
+
 volumes:
   hf_cache:
   uploads:

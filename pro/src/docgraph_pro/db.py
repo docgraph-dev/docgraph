@@ -30,8 +30,14 @@ CREATE TABLE IF NOT EXISTS pro_documents (
     sha256 TEXT UNIQUE NOT NULL,
     path TEXT, title TEXT, doc_type TEXT,
     meta JSONB NOT NULL DEFAULT '{}',
+    source_uri TEXT,
+    version INT NOT NULL DEFAULT 1,
+    superseded_by TEXT,
+    source_modified TIMESTAMPTZ,
     ingested_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+-- idx_documents_source (source_uri, version DESC) is created in migrate()
+-- AFTER the column ALTERs, so existing stores don't fail the SCHEMA batch
 -- supersession reference lookups (ILIKE '%ref%') stay index-assisted at scale
 CREATE INDEX IF NOT EXISTS idx_documents_title_trgm ON pro_documents USING gin (title gin_trgm_ops);
 CREATE INDEX IF NOT EXISTS idx_documents_meta_trgm ON pro_documents USING gin ((meta::text) gin_trgm_ops);
@@ -168,6 +174,8 @@ CREATE TABLE IF NOT EXISTS pro_queue (
     status TEXT NOT NULL DEFAULT 'queued',
     priority INT NOT NULL DEFAULT 0,
     force BOOLEAN NOT NULL DEFAULT FALSE,
+    source_uri TEXT,
+    source_modified TIMESTAMPTZ,
     attempts INT NOT NULL DEFAULT 0,
     max_attempts INT NOT NULL DEFAULT 3,
     retry_after TIMESTAMPTZ,
@@ -399,6 +407,9 @@ CREATE TABLE IF NOT EXISTS pro_sharepoint_sources (
     folder TEXT NOT NULL DEFAULT '',
     enabled BOOLEAN NOT NULL DEFAULT TRUE,
     delta_token TEXT,
+    subscription_id TEXT,
+    subscription_expires TIMESTAMPTZ,
+    client_state TEXT,
     last_sync TIMESTAMPTZ,
     last_status TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -657,6 +668,20 @@ def migrate(conn: Connection, dim: int) -> None:
     conn.execute(
         "ALTER TABLE pro_queue ADD COLUMN IF NOT EXISTS force BOOLEAN NOT NULL DEFAULT FALSE"
     )
+    for col, ddl in (("source_uri", "TEXT"), ("version", "INT NOT NULL DEFAULT 1"),
+                     ("superseded_by", "TEXT"), ("source_modified", "TIMESTAMPTZ")):
+        conn.execute(f"ALTER TABLE pro_documents ADD COLUMN IF NOT EXISTS {col} {ddl}")
+    for col, ddl in (("source_uri", "TEXT"), ("source_modified", "TIMESTAMPTZ")):
+        conn.execute(f"ALTER TABLE pro_queue ADD COLUMN IF NOT EXISTS {col} {ddl}")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_documents_source "
+        "ON pro_documents (source_uri, version DESC)"
+    )
+    for col, ddl in (("subscription_id", "TEXT"), ("subscription_expires", "TIMESTAMPTZ"),
+                     ("client_state", "TEXT")):
+        conn.execute(
+            f"ALTER TABLE pro_sharepoint_sources ADD COLUMN IF NOT EXISTS {col} {ddl}"
+        )
     conn.execute(
         "INSERT INTO pro_settings(key, value) VALUES ('vector_dim', %s) "
         "ON CONFLICT (key) DO NOTHING",
@@ -1120,11 +1145,15 @@ def add_sharepoint_source(conn, name, backend, site_url, drive_id="", library=""
 
 
 def sharepoint_sources(conn) -> list[dict]:
+    # client_state is a webhook secret — never exposed via the API/CLI listing
     rows = conn.execute(
         "SELECT id, name, backend, site_url, drive_id, library, folder, enabled, "
-        "last_sync, last_status FROM pro_sharepoint_sources ORDER BY name"
+        "last_sync, last_status, subscription_id, subscription_expires "
+        "FROM pro_sharepoint_sources ORDER BY name"
     ).fetchall()
     return [{"id": i, "name": n, "backend": b, "site_url": u, "drive_id": d,
              "library": lib, "folder": f, "enabled": en,
-             "last_sync": ls.isoformat() if ls else None, "last_status": st}
-            for i, n, b, u, d, lib, f, en, ls, st in rows]
+             "last_sync": ls.isoformat() if ls else None, "last_status": st,
+             "subscription_id": sub,
+             "subscription_expires": se.isoformat() if se else None}
+            for i, n, b, u, d, lib, f, en, ls, st, sub, se in rows]

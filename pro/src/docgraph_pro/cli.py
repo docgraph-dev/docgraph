@@ -567,6 +567,42 @@ def usage(
 
 
 @app.command()
+def versions(ctx: typer.Context, doc_id: str,
+             as_json: bool = typer.Option(False, "--json")):
+    """Version lineage of a document's source — every ingested version, oldest
+    first. Updates at the same source supersede prior versions' facts; past
+    states stay queryable via --as-of / --known-at."""
+    from . import db
+
+    with db.connection(_settings(ctx)) as conn:
+        row = conn.execute(
+            "SELECT source_uri FROM pro_documents WHERE id = %s", (doc_id,)
+        ).fetchone()
+        if not row:
+            raise typer.BadParameter(f"no document '{doc_id}'")
+        uri = row[0]
+        where = "WHERE source_uri = %s" if uri else "WHERE id = %s"
+        rows = conn.execute(
+            "SELECT id, version, title, ingested_at, superseded_by, "
+            "(SELECT count(*) FROM pro_facts f WHERE f.doc_id = d.id "
+            " AND f.status <> 'rejected') AS facts "
+            f"FROM pro_documents d {where} ORDER BY version, ingested_at",
+            (uri or doc_id,),
+        ).fetchall()
+    if as_json:
+        print(jsonlib.dumps([
+            {"id": i, "version": v, "title": t, "ingested_at": at.isoformat(),
+             "superseded_by": sb, "facts": fc}
+            for i, v, t, at, sb, fc in rows
+        ], indent=2))
+        return
+    print(f"source: {uri or '(none — content-addressed only)'}")
+    for i, v, t, at, sb, fc in rows:
+        mark = f" [superseded by {sb}]" if sb else ""
+        print(f"  v{v} {i} {t or ''} — {fc} facts, ingested {at:%Y-%m-%d %H:%M}{mark}")
+
+
+@app.command()
 def prune(
     ctx: typer.Context,
     queue_days: int = typer.Option(180, "--queue-days", help="Archive done queue rows older than this"),
@@ -1120,26 +1156,56 @@ def sharepoint_sync(ctx: typer.Context, name: str = typer.Option("", "--name"),
               f"({r['duplicates']} dup, {r['already_ingested']} known)")
 
 
+@app.command(name="sharepoint-subscribe")
+def sharepoint_subscribe(ctx: typer.Context, name: str,
+                         url: str = typer.Option(..., "--url",
+                             help="public HTTPS endpoint: https://<host>/sharepoint/notifications")):
+    """Register/renew a Graph change-notification subscription (near-real-time
+    sync). Online only — On-Prem has no webhooks and uses delta polling."""
+    from . import db, sharepoint
+
+    settings = _settings(ctx)
+    creds = sharepoint.credentials_from_env()
+    with db.connection(settings) as conn:
+        s = next((x for x in db.sharepoint_sources(conn) if x["name"] == name), None)
+        if not s:
+            raise typer.BadParameter(f"no source '{name}'")
+        if s["backend"] != "online":
+            raise typer.BadParameter("webhooks are Online-only; on-prem uses polling")
+        sub_id = sharepoint.ensure_subscription(
+            conn, sharepoint.cfg_from_row(s, creds), url)
+    print(f"subscription {sub_id} for '{name}' -> {url}")
+
+
 @app.command(name="sharepoint-watch")
 def sharepoint_watch(ctx: typer.Context,
-                     interval: int = typer.Option(3600, "--interval", help="seconds between syncs"),
+                     interval: int = typer.Option(60, "--interval",
+                         help="seconds between delta syncs (polling safety net; "
+                              "webhooks push instantly when configured)"),
                      cycles: int = typer.Option(0, "--cycles", help="stop after N cycles (0 = forever)")):
-    """Scheduled incremental sync of all enabled SharePoint sources."""
+    """Near-real-time sync of all enabled SharePoint sources: renews Graph
+    webhook subscriptions (DOCGRAPH_SP_WEBHOOK_URL) and delta-polls every cycle
+    so dropped notifications never stall ingestion."""
+    import os as _os
     import time as _time
 
     from . import db, sharepoint
 
     settings = _settings(ctx)
     creds = sharepoint.credentials_from_env()
+    webhook_url = _os.getenv("DOCGRAPH_SP_WEBHOOK_URL", "")
     n = 0
     while True:
         with db.connection(settings) as conn:
             for s in db.sharepoint_sources(conn):
                 if not s["enabled"]:
                     continue
-                cfg = sharepoint.SourceConfig(
-                    name=s["name"], backend=s["backend"], site_url=s["site_url"],
-                    drive_id=s["drive_id"], library=s["library"], folder=s["folder"], **creds)
+                cfg = sharepoint.cfg_from_row(s, creds)
+                if webhook_url and s["backend"] == "online":
+                    try:
+                        sharepoint.ensure_subscription(conn, cfg, webhook_url)
+                    except Exception as e:  # noqa: BLE001 - polling still covers us
+                        print(f"[{s['name']}] subscription error: {e}", flush=True)
                 try:
                     r = sharepoint.sync_source(conn, settings, cfg)
                     print(f"[{s['name']}] downloaded {r['downloaded']}, enqueued {r['enqueued']}",

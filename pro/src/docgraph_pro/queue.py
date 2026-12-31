@@ -43,7 +43,14 @@ def enqueue(
     force: bool = False,
     label: str | None = None,
     priority: int = 0,
+    source_uris: dict[str, str] | None = None,
+    source_modified: dict[str, str] | None = None,
 ) -> dict:
+    """Queue files for ingestion. Every file gets a stable source identity
+    (source_uris override, else the normalized path) so a later content change
+    at the same source ingests as a linked VERSION, not an unrelated document.
+    source_modified maps path -> remote modification time (ISO), used as the
+    default valid_from when the document has no explicit effective date."""
     files = collect_paths(paths, recursive)
     job_id = uuid.uuid4().hex[:12]
     events = EventEmitter(settings, job_id)
@@ -61,7 +68,11 @@ def enqueue(
             metas = []
             for p in files[i : i + 500]:
                 sha = hashlib.sha256(p.read_bytes()).hexdigest()
-                metas.append((str(p), sha, f"doc:{sha[:12]}", complexity_of(p.stat().st_size)))
+                sp = str(p)
+                uri = (source_uris or {}).get(sp) or sp.replace("\\", "/")
+                mod = (source_modified or {}).get(sp) or None
+                metas.append((sp, sha, f"doc:{sha[:12]}", complexity_of(p.stat().st_size),
+                              uri, mod))
             if not force:
                 known_shas = {r[0] for r in conn.execute(
                     "SELECT sha256 FROM pro_documents WHERE sha256 = ANY(%s)",
@@ -81,18 +92,22 @@ def enqueue(
             if not uniq:
                 continue
             rows = conn.execute(
-                "INSERT INTO pro_queue(job_id, path, sha256, doc_id, complexity, priority, force) "
-                "SELECT %s, p, s, d, c, %s, %s "
-                "FROM unnest(%s::text[], %s::text[], %s::text[], %s::text[]) AS t(p, s, d, c) "
+                "INSERT INTO pro_queue(job_id, path, sha256, doc_id, complexity, priority, "
+                "force, source_uri, source_modified) "
+                "SELECT %s, p, s, d, c, %s, %s, u, m "
+                "FROM unnest(%s::text[], %s::text[], %s::text[], %s::text[], "
+                "%s::text[], %s::timestamptz[]) AS t(p, s, d, c, u, m) "
                 "ON CONFLICT (sha256) DO UPDATE SET "
                 "job_id=EXCLUDED.job_id, path=EXCLUDED.path, force=EXCLUDED.force, "
+                "source_uri=EXCLUDED.source_uri, source_modified=EXCLUDED.source_modified, "
                 "status='queued', attempts=0, retry_after=NULL, last_error=NULL, "
                 "claimed_by=NULL, claimed_at=NULL, finished_at=NULL "
                 "WHERE pro_queue.status <> 'claimed' AND EXCLUDED.force "
                 "RETURNING sha256",
                 (job_id, priority, force,
                  [m[0] for m in uniq], [m[1] for m in uniq],
-                 [m[2] for m in uniq], [m[3] for m in uniq]),
+                 [m[2] for m in uniq], [m[3] for m in uniq],
+                 [m[4] for m in uniq], [m[5] for m in uniq]),
             ).fetchall()
             got = {r[0] for r in rows}
             inserted += len(got)
@@ -126,7 +141,8 @@ def claim_batch(conn, worker_id: str, batch: int) -> list[tuple]:
             LIMIT %s
             FOR UPDATE SKIP LOCKED
         )
-        RETURNING id, job_id, path, sha256, doc_id, complexity, attempts, max_attempts, force
+        RETURNING id, job_id, path, sha256, doc_id, complexity, attempts, max_attempts,
+                  force, source_uri, source_modified
         """,
         (worker_id, batch),
     ).fetchall()

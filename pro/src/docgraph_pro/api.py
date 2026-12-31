@@ -13,7 +13,13 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import (
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+    RedirectResponse,
+    Response,
+)
 from pydantic import BaseModel
 from sse_starlette.sse import EventSourceResponse
 from starlette.concurrency import run_in_threadpool
@@ -25,7 +31,9 @@ from .events import EventEmitter
 from .pipeline import ingest_paths
 
 SESSION_COOKIE = "dg_session"
-_SESSION_OPEN = ("/login", "/health", "/session")
+# /sharepoint/notifications is exempt from the password gate (Graph cannot log
+# in) — it is gated by the per-source clientState secret instead.
+_SESSION_OPEN = ("/login", "/health", "/session", "/sharepoint/notifications")
 
 
 def _session_token(secret: str) -> str:
@@ -410,6 +418,53 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                label=label or "browser upload")
         return {"saved": len(saved), **result}
 
+    async def _sync_sharepoint_source(name: str):
+        """Fire-and-forget delta sync triggered by a change notification.
+        Catches BaseException so a domain SystemExit can never leak a pooled
+        connection with an open transaction (the pro-ci hang lesson)."""
+        from . import sharepoint
+
+        def work():
+            settings = app.state.settings
+            creds = sharepoint.credentials_from_env()
+            with db.connection(settings) as c:
+                s = next((x for x in db.sharepoint_sources(c) if x["name"] == name), None)
+                if not s or not s["enabled"]:
+                    return
+                sharepoint.sync_source(c, settings, sharepoint.cfg_from_row(s, creds))
+
+        try:
+            await run_in_threadpool(work)
+        except BaseException as e:  # noqa: BLE001 - background task must not crash the loop
+            print(f"sharepoint notification sync failed for {name}: {e}", flush=True)
+
+    @app.post("/sharepoint/notifications")
+    async def sharepoint_notifications(request: Request):
+        """Graph change notifications: validation handshake, then an immediate
+        delta sync for every source whose clientState secret matches."""
+        vt = request.query_params.get("validationToken")
+        if vt is not None:
+            return PlainTextResponse(vt, media_type="text/plain")
+        try:
+            body = await request.json()
+        except Exception:
+            raise HTTPException(400, "invalid notification body")
+        triggered = []
+        for notif in body.get("value", []):
+            state = notif.get("clientState") or ""
+            if not state:
+                continue
+            with conn() as c:
+                row = c.execute(
+                    "SELECT name FROM pro_sharepoint_sources WHERE client_state = %s",
+                    (state,),
+                ).fetchone()
+            if row:
+                triggered.append(row[0])
+        for name in dict.fromkeys(triggered):
+            asyncio.create_task(_sync_sharepoint_source(name))
+        return Response(status_code=202)
+
     @app.get("/sharepoint/sources")
     def sharepoint_sources():
         with conn() as c:
@@ -461,6 +516,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def doc_usage(doc_id: str):
         with conn() as c:
             return cost.doc_usage(c, doc_id)
+
+    @app.get("/documents/{doc_id}/versions")
+    def doc_versions(doc_id: str):
+        """Version lineage of the document's source: every ingested version,
+        oldest first, with fact counts and supersession pointers."""
+        with conn() as c:
+            row = c.execute(
+                "SELECT source_uri FROM pro_documents WHERE id = %s", (doc_id,)
+            ).fetchone()
+            if not row:
+                raise HTTPException(404, "No document")
+            uri = row[0]
+            where = "WHERE source_uri = %s" if uri else "WHERE id = %s"
+            rows = c.execute(
+                "SELECT id, version, sha256, title, ingested_at, superseded_by, "
+                "source_modified, "
+                "(SELECT count(*) FROM pro_facts f WHERE f.doc_id = d.id "
+                " AND f.status <> 'rejected') AS facts "
+                f"FROM pro_documents d {where} ORDER BY version, ingested_at",
+                (uri or doc_id,),
+            ).fetchall()
+        return {
+            "source_uri": uri,
+            "versions": [
+                {"id": i, "version": v, "sha256": s, "title": t,
+                 "ingested_at": at.isoformat(), "superseded_by": sb,
+                 "source_modified": sm.isoformat() if sm else None, "facts": fc}
+                for i, v, s, t, at, sb, sm, fc in rows
+            ],
+        }
 
     @app.get("/usage")
     def usage_top(limit: int = 50):

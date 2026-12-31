@@ -120,22 +120,27 @@ services:
     deploy:
       replicas: 2
 
-  # Optional: scheduled incremental SharePoint sync (set DOCGRAPH_SP_* first).
-  # sharepoint-watch:
-  #   image: docgraph-pro:latest
-  #   environment:
-  #     DOCGRAPH_PRO_DSN: postgresql://docgraph:docgraph@db:5432/docgraph
-  #     DOCGRAPH_PRO_UPLOAD_DIR: /data/uploads
-  #     DOCGRAPH_SP_TENANT_ID: ${DOCGRAPH_SP_TENANT_ID:-}
-  #     DOCGRAPH_SP_CLIENT_ID: ${DOCGRAPH_SP_CLIENT_ID:-}
-  #     DOCGRAPH_SP_CLIENT_SECRET: ${DOCGRAPH_SP_CLIENT_SECRET:-}
-  #     DOCGRAPH_SP_TOKEN: ${DOCGRAPH_SP_TOKEN:-}
-  #   volumes:
-  #     - uploads:/data/uploads
-  #   depends_on:
-  #     db:
-  #       condition: service_healthy
-  #   command: ["docgraph-pro", "sharepoint-watch", "--interval", "3600"]
+  # Near-real-time SharePoint sync: 60s delta polling safety net + Graph
+  # webhook subscription renewal (set DOCGRAPH_SP_WEBHOOK_URL to the public
+  # https://<host>/sharepoint/notifications endpoint for instant push).
+  # No sources configured = harmless no-op loop.
+  sharepoint-watch:
+    image: docgraph-pro:latest
+    environment:
+      DOCGRAPH_PRO_DSN: postgresql://docgraph:docgraph@db:5432/docgraph
+      DOCGRAPH_PRO_UPLOAD_DIR: /data/uploads
+      DOCGRAPH_SP_TENANT_ID: ${DOCGRAPH_SP_TENANT_ID:-}
+      DOCGRAPH_SP_CLIENT_ID: ${DOCGRAPH_SP_CLIENT_ID:-}
+      DOCGRAPH_SP_CLIENT_SECRET: ${DOCGRAPH_SP_CLIENT_SECRET:-}
+      DOCGRAPH_SP_TOKEN: ${DOCGRAPH_SP_TOKEN:-}
+      DOCGRAPH_SP_WEBHOOK_URL: ${DOCGRAPH_SP_WEBHOOK_URL:-}
+    volumes:
+      - uploads:/data/uploads
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+    command: ["docgraph-pro", "sharepoint-watch", "--interval", "60"]
 
 volumes:
   docgraph_pro_pg:

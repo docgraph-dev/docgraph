@@ -196,7 +196,21 @@ reserve. Beyond ~8 workers put **PgBouncer** (transaction pooling) in front.
   hot, materialize the supersession closure into a cache table refreshed on
   correction.
 
-## 9. Security & DR
+## 9. SharePoint near-real-time + versions
+
+- Set `DOCGRAPH_SP_WEBHOOK_URL=https://<public-host>/sharepoint/notifications`
+  (the dashboard must be publicly reachable over HTTPS — Graph validates the
+  endpoint at subscription time). The watch service subscribes automatically
+  and renews before the ~3-day Graph expiry; 60 s delta polling covers dropped
+  notifications and On-Prem sources.
+- Latency budget: change → webhook → delta sync → enqueue → worker claim (≤1 s)
+  → extraction. Cheap-tier docs update in seconds; LLM prose in tens of seconds.
+- Every synced file has a stable `source_uri`; an updated file ingests as a new
+  **version** whose facts auto-supersede the prior version's matching facts.
+  History stays queryable (`as_of`/`known_at`); inspect via `pro versions` or
+  the drawer's Version history panel.
+
+## 10. Security & DR
 
 - Dashboard password gate (signed HttpOnly cookie, 7 d). Rotate: edit
   `pro/.env`, recreate dashboard, delete `pro_settings` key `session_secret`.

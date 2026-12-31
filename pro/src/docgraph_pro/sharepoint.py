@@ -11,8 +11,9 @@ config and sync state live in pro_sharepoint_sources.
 """
 
 import os
+import secrets
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote, unquote, urlparse
 
@@ -232,6 +233,40 @@ class GraphClient:
         url = f"{self._base}/drives/{self._drive}/items/{rf.ref}/content"
         _stream_to_file(self._h, url, self._headers, dest, self._refresh)
 
+    def subscribe(self, notification_url: str, client_state: str, expiration: str) -> dict:
+        """Change notifications on the drive root -> near-real-time sync."""
+        payload = {
+            "changeType": "updated",
+            "notificationUrl": notification_url,
+            "resource": f"/drives/{self._drive}/root",
+            "expirationDateTime": expiration,
+            "clientState": client_state,
+        }
+        for attempt in (1, 2):
+            r = self._h.post(
+                f"{self._base}/subscriptions",
+                headers={**self._headers(), "Content-Type": "application/json"},
+                json=payload,
+            )
+            if r.status_code == 401 and attempt == 1:
+                self._refresh()
+                continue
+            r.raise_for_status()
+            return r.json()
+
+    def renew_subscription(self, sub_id: str, expiration: str) -> dict:
+        for attempt in (1, 2):
+            r = self._h.patch(
+                f"{self._base}/subscriptions/{sub_id}",
+                headers={**self._headers(), "Content-Type": "application/json"},
+                json={"expirationDateTime": expiration},
+            )
+            if r.status_code == 401 and attempt == 1:
+                self._refresh()
+                continue
+            r.raise_for_status()
+            return r.json()
+
 
 class RestClient:
     """SharePoint On-Premises via the REST API."""
@@ -292,6 +327,45 @@ def make_client(cfg: SourceConfig):
     return GraphClient(cfg) if cfg.backend == "online" else RestClient(cfg)
 
 
+def cfg_from_row(s: dict, creds: dict) -> SourceConfig:
+    return SourceConfig(
+        name=s["name"], backend=s["backend"], site_url=s["site_url"],
+        drive_id=s["drive_id"], library=s["library"], folder=s["folder"], **creds)
+
+
+def ensure_subscription(conn, cfg: SourceConfig, webhook_url: str, client=None) -> str:
+    """Subscribe to Graph change notifications, or renew when <24 h remain.
+    Drive subscriptions expire (Graph caps them at ~3 days); the watch loop
+    calls this every cycle so push never silently lapses. Returns the sub id."""
+    client = client or make_client(cfg)
+    row = conn.execute(
+        "SELECT subscription_id, subscription_expires, client_state "
+        "FROM pro_sharepoint_sources WHERE name = %s", (cfg.name,),
+    ).fetchone()
+    now = datetime.now(timezone.utc)
+    exp = (now + timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if row and row[0]:
+        sub_id, expires, _state = row
+        if expires and expires > now + timedelta(hours=24):
+            return sub_id  # still fresh
+        client.renew_subscription(sub_id, exp)
+        conn.execute(
+            "UPDATE pro_sharepoint_sources SET subscription_expires = %s WHERE name = %s",
+            (exp, cfg.name),
+        )
+        conn.commit()
+        return sub_id
+    state = secrets.token_urlsafe(24)
+    sub = client.subscribe(webhook_url, state, exp)
+    conn.execute(
+        "UPDATE pro_sharepoint_sources SET subscription_id = %s, "
+        "subscription_expires = %s, client_state = %s WHERE name = %s",
+        (sub["id"], exp, state, cfg.name),
+    )
+    conn.commit()
+    return sub["id"]
+
+
 def sync_source(conn, settings, cfg: SourceConfig, full: bool = False,
                 client=None) -> dict:
     """Download documents from a SharePoint source into the uploads dir and enqueue
@@ -328,6 +402,7 @@ def sync_source(conn, settings, cfg: SourceConfig, full: bool = False,
                 next_token = ""
 
     paths, fetched = [], 0
+    source_uris, source_mod = {}, {}
     for rf in files:
         if rf.deleted or Path(rf.name).suffix.lower() not in DOC_EXT:
             continue
@@ -336,10 +411,17 @@ def sync_source(conn, settings, cfg: SourceConfig, full: bool = False,
             client.download(rf, dest)
             _stamp(dest, rf)
             fetched += 1
-        paths.append(str(dest))
+        sp = str(dest)
+        paths.append(sp)
+        # stable identity across versions: the source-relative item path, not
+        # the content hash — an updated file ingests as a linked new version
+        source_uris[sp] = f"sp:{cfg.name}:{rf.relpath}"
+        if rf.modified:
+            source_mod[sp] = rf.modified
 
     result = queue.enqueue(paths, settings, recursive=False, force=full,
-                           label=f"sharepoint:{cfg.name}") if paths else {
+                           label=f"sharepoint:{cfg.name}",
+                           source_uris=source_uris, source_modified=source_mod) if paths else {
         "job_id": None, "enqueued": 0, "duplicates": 0, "already_ingested": 0, "scanned": 0}
 
     conn.execute(
