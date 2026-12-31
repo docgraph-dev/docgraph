@@ -13,6 +13,17 @@ from docgraph_pro.pipeline import ingest_paths
 
 from conftest import requires_pg
 
+try:
+    import rdflib  # noqa: F401
+    RDFLIB = True
+except ImportError:
+    RDFLIB = False
+try:
+    import openpyxl  # noqa: F401
+    OPENPYXL = True
+except ImportError:
+    OPENPYXL = False
+
 pytestmark = requires_pg
 
 POLICY = ("Title: Leave Policy\nEffective from: 2025-04-01\n"
@@ -56,6 +67,7 @@ def test_csv_load_and_versioning(conn, csv_vocab):
     assert active["version"] == 2
 
 
+@pytest.mark.skipif(not RDFLIB, reason="rdflib not installed ([vocab] extra)")
 def test_skos_load(conn, tmp_path):
     ttl = tmp_path / "taxonomy.ttl"
     ttl.write_text(
@@ -75,6 +87,7 @@ def test_skos_load(conn, tmp_path):
     assert rows[0]["definition"] == "Domestic canines"
 
 
+@pytest.mark.skipif(not OPENPYXL, reason="openpyxl not installed ([vocab] extra)")
 def test_xlsx_load(conn, tmp_path):
     from openpyxl import Workbook
 
@@ -171,13 +184,14 @@ def test_reference_graph_formats_and_isolation(conn, settings, policy, embedder,
                   encoding="utf-8")
     r3 = reference.load_reference_graph(conn, js, name="jsgraph")
     assert r3["triples"] == 1
-    # Turtle
-    ttl = tmp_path / "ref.ttl"
-    ttl.write_text(
-        "@prefix ex: <http://example.org/> .\n"
-        "ex:A ex:related ex:B .\n", encoding="utf-8")
-    r4 = reference.load_reference_graph(conn, ttl, name="ttlgraph")
-    assert r4["triples"] == 1
+    # Turtle (requires the [vocab] extra's rdflib)
+    if RDFLIB:
+        ttl = tmp_path / "ref.ttl"
+        ttl.write_text(
+            "@prefix ex: <http://example.org/> .\n"
+            "ex:A ex:related ex:B .\n", encoding="utf-8")
+        r4 = reference.load_reference_graph(conn, ttl, name="ttlgraph")
+        assert r4["triples"] == 1
 
     # isolation: reference triples never appear in extracted-fact search
     ingest_paths([str(policy)], settings, embedder=embedder)
