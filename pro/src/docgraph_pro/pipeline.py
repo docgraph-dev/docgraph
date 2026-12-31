@@ -64,6 +64,17 @@ _converter = None
 _converter_lock = threading.Lock()
 
 
+_FLOAT_TAIL = re.compile(r"\b\d+\.\d{6,}\b")
+
+
+def _round_float_tails(md: str) -> str:
+    """Normalize IEEE-754 artifacts from spreadsheet exports (0.010000000000000009
+    -> 0.01, 26.299999 -> 26.3) so cells become clean values; integers and short
+    decimals are untouched. Applied to the parsed markdown, so evidence quotes
+    stay verbatim-consistent with the chunk text."""
+    return _FLOAT_TAIL.sub(lambda m: f"{float(m.group()):.6g}", md)
+
+
 def _csv_to_md(text: str, max_rows: int = 1000) -> str:
     """CSV -> markdown table so the table tier and atomic-table chunking apply."""
     import csv
@@ -98,7 +109,7 @@ def pro_parse(path: str) -> tuple[str, str]:
     if p.suffix.lower() in {".md", ".txt"}:
         return p.read_text(encoding="utf-8", errors="replace"), sha
     if p.suffix.lower() == ".csv":
-        return _csv_to_md(p.read_text(encoding="utf-8", errors="replace")), sha
+        return _round_float_tails(_csv_to_md(p.read_text(encoding="utf-8", errors="replace"))), sha
     global _converter
     with _converter_lock:
         if _converter is None:
@@ -124,6 +135,8 @@ def pro_parse(path: str) -> tuple[str, str]:
         md = _converter.convert(str(p)).document.export_to_markdown()
         if p.suffix.lower() == ".pptx":
             md = re.sub(r"^<!-- image -->\s*$", "", md, flags=re.M)
+        if p.suffix.lower() == ".xlsx":
+            md = _round_float_tails(md)
         return md, sha
 
 

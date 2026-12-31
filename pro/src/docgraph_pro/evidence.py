@@ -53,6 +53,10 @@ def locate(md: str, evidence: str) -> tuple[int | None, str | None]:
 
 
 def passes_gate(subject: str, object_: str, evidence: str, chunk_norm: str) -> bool:
+    # bare numbers (citation markers, percentages, float cells) are values, not
+    # entities — a subject must contain at least one letter
+    if not any(c.isalpha() for c in subject):
+        return False
     ev_norm = norm(evidence)
     # A markdown table row is a complete structured claim even when short
     # ("| France | 2020 | 42 |"); coverage + numeric anchoring stay strict.

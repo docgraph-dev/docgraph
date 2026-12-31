@@ -298,5 +298,17 @@
   scan time, so requeued known documents were silently `skipped` by workers and never
   re-processed (found during the cost-attribution corpus re-ingest: 228/290 docs
   marked done with zero work). Regression test: `test_force_enqueue_reprocesses_known_doc`.
+- Numeric quality pass — bare values are data, not entities. Live audit found 25
+  of the top-120 graph-view nodes purely numeric ('0' degree 180, '-' degree 61,
+  IEEE-754 tails like 0.010000000000000009, citation numbers, inverted percentages).
+  Fixes: table tier skips placeholder cells (-/NA/null/(4)) and bare-number row
+  labels (label-less numeric tables like weather logs have no graph participant);
+  evidence gate requires a letter in the subject (kills citation markers,
+  percentage subjects, float labels at the source); spreadsheet float artifacts
+  rounded to 6 significant digits at parse time (.xlsx/.csv) so evidence stays
+  verbatim-consistent; graph builder never makes bare values nodes — value-subject
+  facts attach as attributes to the object entity, value-to-value rows stay stored
+  but out of the graph. Dataset cell values remain facts (that is the table tier's
+  job); they render as literals, not nodes.
 - Tests: 9 pure unit + Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.

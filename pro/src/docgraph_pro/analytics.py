@@ -17,6 +17,10 @@ from .resolve import norm_name
 from .search import _rows_to_hits
 
 _VALUE_LEAF = re.compile(r"^\s*(\d|([0-9]{4}-[0-9]{2}-[0-9]{2}))")
+# bare values (no letters): numbers, percentages, dates, placeholders. These are
+# never graph nodes — even when older ingestions registered them as entities or
+# they appear as subjects — so centrality/community run over true entities only.
+_BARE_VALUE = re.compile(r"^[\d\s.,:%+\-/()]+$")
 
 # Version-keyed graph cache: analytics rebuild the visible graph on every call,
 # which is wasteful when nothing changed. Cache keyed by a cheap data signature
@@ -74,11 +78,25 @@ def _build_graph_uncached(conn, as_of, known_at) -> nx.MultiDiGraph:
     subjects = {norm_name(h.subject) for h in facts}
     g = nx.MultiDiGraph()
     for h in facts:
+        subj_bare = bool(_BARE_VALUE.match(h.subject))
+        obj_bare = bool(_BARE_VALUE.match(h.object))
+        if subj_bare and obj_bare:
+            continue  # value-to-value row: no graph participant, fact stays stored
+        if subj_bare:
+            # value-subject fact (e.g. "22% proportion of HIV/AIDS"): the value
+            # attaches to the object entity as an attribute, not a node
+            g.add_node(h.object, kind="Entity")
+            g.nodes[h.object].setdefault("literals", []).append(
+                {"predicate": h.predicate, "object": h.subject, "fact_id": h.id}
+            )
+            continue
         g.add_node(h.subject, kind="Entity")
         obj_n = norm_name(h.object)
         # an object is an entity node if it is a known entity, participates as a
         # subject elsewhere, or is not a bare value leaf; otherwise it is a literal
-        is_entity = (obj_n in names) or (obj_n in subjects) or not _VALUE_LEAF.match(h.object)
+        is_entity = (not obj_bare) and (
+            (obj_n in names) or (obj_n in subjects) or not _VALUE_LEAF.match(h.object)
+        )
         if is_entity:
             g.add_node(h.object, kind="Entity")
             g.add_edge(

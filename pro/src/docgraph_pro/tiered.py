@@ -61,6 +61,8 @@ PATTERNS = [
 _SENT_SPLIT = re.compile(r"(?<=[.!?])\s+")
 _TABLE_ROW = re.compile(r"^\s*\|.+\|\s*$")
 _TABLE_SEP = re.compile(r"^[\s|:-]+$")
+# placeholder cells: dashes, NA/null variants, bare footnote markers like "(4)"
+_PLACEHOLDER = re.compile(r"^(-{1,3}|–|—|na|n/a|nan|null|none|\(\d+\))$", re.I)
 
 
 def _cells(line: str) -> list[str]:
@@ -89,8 +91,12 @@ def table_extract(md: str, max_relations: int = 2000) -> tuple[ChunkExtraction, 
         if len(cells) < 2 or not cells[0]:
             continue
         subj = cells[0][:120]
+        # a bare-number row label is a measurement, not an entity (label-less
+        # numeric tables like weather logs) — the row has no graph participant
+        if not any(c.isalpha() for c in subj):
+            continue
         for h, val in zip(headers[1:], cells[1:]):
-            if not h or not val or len(val) > 200:
+            if not h or not val or len(val) > 200 or _PLACEHOLDER.match(val):
                 continue
             pred = re.sub(r"[^a-z0-9_]", "", re.sub(r"\s+", "_", h.strip().lower()))[:60]
             if not pred:
