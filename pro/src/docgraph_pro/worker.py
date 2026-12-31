@@ -85,7 +85,7 @@ def _run_batch(conn, items, settings, emb, llm, predicates, worker_id, log, note
     doc_job: dict[str, str] = {}
     path_job: dict[str, str] = {}
     for (qid, job_id, path, sha, doc_id, complexity, attempts, max_attempts,
-         force, source_uri, source_mod) in items:
+         force, source_uri, source_mod, vocab_name, vocab_mode) in items:
         emitters.setdefault(job_id, EventEmitter(settings, job_id))
         if doc_id:
             doc_job[doc_id] = job_id
@@ -114,7 +114,7 @@ def _run_batch(conn, items, settings, emb, llm, predicates, worker_id, log, note
             futs[qid] = pool.submit(pro_parse, mapped)
         for item in items:
             (qid, job_id, path, sha, doc_id, complexity, attempts, max_attempts,
-             force, source_uri, source_mod) = item
+             force, source_uri, source_mod, vocab_name, vocab_mode) = item
             t0 = time.perf_counter()
             try:
                 md, got_sha = futs[qid].result()
@@ -140,11 +140,14 @@ def _run_batch(conn, items, settings, emb, llm, predicates, worker_id, log, note
 
     reports = []
     if pending:
+        from . import vocab
+
         source_info = {
-            it[4]: (it[9], it[10]) for it in items if it[4]
+            it[4]: (it[9], it[10], it[11], it[12]) for it in items if it[4]
         }
         reports = _process_batch(
-            conn, pending, settings, emb, llm, predicates, Ontology.load(),
+            conn, pending, settings, emb, llm, predicates,
+            vocab.merge_ontology(conn, Ontology.load()),
             emit, started, note, source_info=source_info
         )
     for r in reports:

@@ -43,6 +43,8 @@ class SourceConfig:
     client_id: str = ""
     client_secret: str = ""
     token: str = ""                # optional supplied bearer (onprem)
+    vocab_name: str = ""           # controlled vocabulary bound to this source
+    vocab_mode: str = ""           # open | closed (blank = vocabulary default)
     extra: dict = field(default_factory=dict)
 
 
@@ -330,7 +332,9 @@ def make_client(cfg: SourceConfig):
 def cfg_from_row(s: dict, creds: dict) -> SourceConfig:
     return SourceConfig(
         name=s["name"], backend=s["backend"], site_url=s["site_url"],
-        drive_id=s["drive_id"], library=s["library"], folder=s["folder"], **creds)
+        drive_id=s["drive_id"], library=s["library"], folder=s["folder"],
+        vocab_name=s.get("vocab_name") or "", vocab_mode=s.get("vocab_mode") or "",
+        **creds)
 
 
 def ensure_subscription(conn, cfg: SourceConfig, webhook_url: str, client=None) -> str:
@@ -421,7 +425,9 @@ def sync_source(conn, settings, cfg: SourceConfig, full: bool = False,
 
     result = queue.enqueue(paths, settings, recursive=False, force=full,
                            label=f"sharepoint:{cfg.name}",
-                           source_uris=source_uris, source_modified=source_mod) if paths else {
+                           source_uris=source_uris, source_modified=source_mod,
+                           vocab_name=cfg.vocab_name or None,
+                           vocab_mode=cfg.vocab_mode or None) if paths else {
         "job_id": None, "enqueued": 0, "duplicates": 0, "already_ingested": 0, "scanned": 0}
 
     conn.execute(

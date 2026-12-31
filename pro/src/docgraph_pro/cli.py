@@ -57,6 +57,8 @@ def ingest(
     force: bool = typer.Option(False, "--force", help="Re-ingest even if sha256 unchanged"),
     concurrency: Optional[int] = typer.Option(None, "--concurrency", "-c"),
     llm_only: bool = typer.Option(False, "--llm-only", help="Skip the regex tier; LLM for every doc"),
+    vocab: Optional[str] = typer.Option(None, "--vocab", help="Bind a controlled vocabulary by name"),
+    vocab_mode: Optional[str] = typer.Option(None, "--vocab-mode", help="open | closed"),
     as_json: bool = typer.Option(False, "--json"),
 ):
     """Parallel, incremental ingestion with cached embeddings (regex tier first)."""
@@ -77,7 +79,8 @@ def ingest(
             prog.update(task, description=stage, completed=done, total=total or None)
 
         reports = ingest_paths(paths, settings, force=force, recursive=recursive,
-                               progress=cb, events=events)
+                               progress=cb, events=events,
+                               vocab_name=vocab, vocab_mode=vocab_mode)
     if as_json:
         print(jsonlib.dumps({"run_id": events.run_id,
                              "reports": [vars(r) for r in reports]}, indent=2, default=str))
@@ -398,12 +401,14 @@ def enqueue(
     force: bool = typer.Option(False, "--force", help="Queue even if sha256 already ingested"),
     label: Optional[str] = typer.Option(None, "--label"),
     priority: int = typer.Option(0, "--priority"),
+    vocab: Optional[str] = typer.Option(None, "--vocab", help="Bind a controlled vocabulary by name"),
+    vocab_mode: Optional[str] = typer.Option(None, "--vocab-mode", help="open | closed"),
 ):
     """Fast scan into the durable work queue (no LLM); workers do the extraction."""
     from .queue import enqueue as enq
 
     r = enq(paths, _settings(ctx), recursive=recursive, force=force,
-            label=label, priority=priority)
+            label=label, priority=priority, vocab_name=vocab, vocab_mode=vocab_mode)
     print(f"[bold]job {r['job_id']}[/]: {r['enqueued']} queued "
           f"({r['duplicates']} duplicate, {r['already_ingested']} already ingested, "
           f"{r['scanned']} scanned)")
@@ -1100,13 +1105,16 @@ def sharepoint_add(ctx: typer.Context, name: str = typer.Option(..., "--name"),
                    backend: str = typer.Option("online", "--backend", help="online | onprem"),
                    drive_id: str = typer.Option("", "--drive-id"),
                    library: str = typer.Option("", "--library"),
-                   folder: str = typer.Option("", "--folder")):
+                   folder: str = typer.Option("", "--folder"),
+                   vocab: str = typer.Option("", "--vocab", help="Bind a controlled vocabulary"),
+                   vocab_mode: str = typer.Option("", "--vocab-mode", help="open | closed")):
     """Register a SharePoint source (site/library/folder). Credentials come from
     DOCGRAPH_SP_TENANT_ID / CLIENT_ID / CLIENT_SECRET (or DOCGRAPH_SP_TOKEN)."""
     from . import db
 
     with db.connection(_settings(ctx)) as conn:
-        sid = db.add_sharepoint_source(conn, name, backend, site_url, drive_id, library, folder)
+        sid = db.add_sharepoint_source(conn, name, backend, site_url, drive_id, library,
+                                       folder, vocab, vocab_mode)
     print(f"registered SharePoint source '{name}' (#{sid}, {backend})")
 
 
@@ -1216,6 +1224,103 @@ def sharepoint_watch(ctx: typer.Context,
         if cycles and n >= cycles:
             break
         _time.sleep(interval)
+
+
+@app.command(name="vocab-load")
+def vocab_load(ctx: typer.Context, path: str,
+               name: Optional[str] = typer.Option(None, "--name"),
+               mode: str = typer.Option("open", "--mode", help="open | closed"),
+               predicates: Optional[str] = typer.Option(None, "--predicates",
+                   help="Optional predicate sheet (name,aliases,subject_type,object_type,...)")):
+    """Load a controlled vocabulary (CSV/TSV/XLSX/SKOS-Turtle/RDF) as a new
+    version; the previous active version is superseded, never deleted."""
+    from . import db, vocab
+
+    with db.connection(_settings(ctx)) as conn:
+        r = vocab.load_vocabulary(conn, path, name=name, mode=mode, predicates_path=predicates)
+    print(f"[bold]{r['name']} v{r['version']}[/]: {r['terms']} terms, "
+          f"{r['predicates']} predicates ({r['format']}, mode={mode})")
+
+
+@app.command(name="vocab-list")
+def vocab_list(ctx: typer.Context, as_json: bool = typer.Option(False, "--json")):
+    """List active controlled vocabularies."""
+    from . import db, vocab
+
+    with db.connection(_settings(ctx)) as conn:
+        rows = vocab.active_vocabularies(conn)
+    if as_json:
+        print(jsonlib.dumps(rows, indent=2))
+        return
+    for v in rows:
+        print(f"{v['name']:20s} v{v['version']}  {v['terms']} terms, "
+              f"{v['predicates']} predicates  mode={v['mode']}  ({v['format']})")
+    print(f"{len(rows)} active vocabulary(ies)")
+
+
+@app.command(name="vocab-terms")
+def vocab_terms(ctx: typer.Context, name: str, q: str = typer.Argument(""),
+                limit: int = typer.Option(50, "--limit"),
+                as_json: bool = typer.Option(False, "--json")):
+    """Browse/search a vocabulary's terms (preferred label, aliases, type, broader)."""
+    from . import db, vocab
+
+    with db.connection(_settings(ctx)) as conn:
+        rows = vocab.search_terms(conn, name, q, limit)
+    if rows is None:
+        raise typer.BadParameter(f"no active vocabulary '{name}'")
+    if as_json:
+        print(jsonlib.dumps(rows, indent=2))
+        return
+    for t in rows:
+        al = ", ".join(t["aliases"])
+        print(f"{t['term']:30s} [{t['type']}] broader={t['broader'] or '—'}"
+              + (f"  aliases: {al}" if al else ""))
+
+
+@app.command(name="graph-load")
+def graph_load(ctx: typer.Context, path: str,
+               name: Optional[str] = typer.Option(None, "--name")):
+    """Import a reference graph (CSV/TSV/Turtle/RDF/GraphML/JSON) into the
+    separate reference layer — never mixed into extracted-fact search."""
+    from . import db, reference
+
+    with db.connection(_settings(ctx)) as conn:
+        r = reference.load_reference_graph(conn, path, name=name)
+    print(f"[bold]{r['name']} v{r['version']}[/]: {r['triples']} reference triples")
+
+
+@app.command(name="graph-list")
+def graph_list(ctx: typer.Context, as_json: bool = typer.Option(False, "--json")):
+    """List reference graphs (all versions)."""
+    from . import db, reference
+
+    with db.connection(_settings(ctx)) as conn:
+        rows = reference.list_graphs(conn)
+    if as_json:
+        print(jsonlib.dumps(rows, indent=2))
+        return
+    for g in rows:
+        print(f"{g['name']:20s} v{g['version']}  {g['triples']} triples  "
+              f"{g['status']}  ({g['format']})")
+
+
+@app.command(name="graph-triples")
+def graph_triples(ctx: typer.Context, name: str, q: str = typer.Argument(""),
+                  limit: int = typer.Option(50, "--limit"),
+                  as_json: bool = typer.Option(False, "--json")):
+    """Browse/search a reference graph's triples."""
+    from . import db, reference
+
+    with db.connection(_settings(ctx)) as conn:
+        rows = reference.search_triples(conn, name, q, limit)
+    if rows is None:
+        raise typer.BadParameter(f"no active reference graph '{name}'")
+    if as_json:
+        print(jsonlib.dumps(rows, indent=2))
+        return
+    for t in rows:
+        print(f"{t['subject']} —{t['predicate']}→ {t['object']}")
 
 
 @app.command()

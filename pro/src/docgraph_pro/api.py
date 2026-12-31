@@ -465,6 +465,87 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             asyncio.create_task(_sync_sharepoint_source(name))
         return Response(status_code=202)
 
+    @app.post("/vocabularies")
+    async def vocab_upload(file: UploadFile = File(...), name: str = Form(""),
+                           mode: str = Form("open")):
+        """Load a controlled vocabulary (CSV/TSV/XLSX/SKOS-Turtle/RDF) as a new
+        version; the previous active version is superseded, never deleted."""
+        import tempfile
+
+        from . import vocab
+
+        suffix = Path(file.filename or "vocab.csv").suffix or ".csv"
+        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+            tmp.write(await file.read())
+            tmp_path = tmp.name
+        try:
+            with conn() as c:
+                return vocab.load_vocabulary(c, tmp_path, name=name or None, mode=mode)
+        finally:
+            Path(tmp_path).unlink(missing_ok=True)
+
+    @app.get("/vocabularies")
+    def vocab_list():
+        from . import vocab
+
+        with conn() as c:
+            return vocab.active_vocabularies(c)
+
+    @app.get("/vocabularies/{name}/terms")
+    def vocab_terms(name: str, q: str = "", limit: int = 50, offset: int = 0):
+        from . import vocab
+
+        with conn() as c:
+            rows = vocab.search_terms(c, name, q, max(1, min(limit, 500)), max(0, offset))
+        if rows is None:
+            raise HTTPException(404, f"No active vocabulary '{name}'")
+        return rows
+
+    @app.post("/reference/graphs")
+    async def reference_upload(file: UploadFile = File(...), name: str = Form("")):
+        """Import a reference graph (CSV/TSV/Turtle/RDF/GraphML/JSON) into the
+        separate reference layer — never mixed into extracted-fact search."""
+        import tempfile
+
+        from . import reference
+
+        suffix = Path(file.filename or "graph.csv").suffix or ".csv"
+        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+            tmp.write(await file.read())
+            tmp_path = tmp.name
+        try:
+            with conn() as c:
+                return reference.load_reference_graph(c, tmp_path, name=name or None)
+        finally:
+            Path(tmp_path).unlink(missing_ok=True)
+
+    @app.get("/reference/graphs")
+    def reference_list():
+        from . import reference
+
+        with conn() as c:
+            return reference.list_graphs(c)
+
+    @app.get("/reference/graphs/{name}/triples")
+    def reference_triples(name: str, q: str = "", limit: int = 50, offset: int = 0):
+        from . import reference
+
+        with conn() as c:
+            rows = reference.search_triples(c, name, q, max(1, min(limit, 500)), max(0, offset))
+        if rows is None:
+            raise HTTPException(404, f"No active reference graph '{name}'")
+        return rows
+
+    @app.get("/reference/graphs/{name}/entity/{term}")
+    def reference_entity(name: str, term: str):
+        from . import reference
+
+        with conn() as c:
+            rows = reference.entity_neighborhood(c, name, term)
+        if rows is None:
+            raise HTTPException(404, f"No active reference graph '{name}'")
+        return rows
+
     @app.get("/sharepoint/sources")
     def sharepoint_sources():
         with conn() as c:

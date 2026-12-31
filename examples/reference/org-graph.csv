@@ -1,0 +1,5 @@
+subject,predicate,object,subject_type,object_type
+Employees,entitled_to,Annual Leave,Person,Concept
+Annual Leave,approved_by,Line Manager,Concept,Person
+Annual Leave,measured_in,Leave Year,Concept,Concept
+Line Manager,part_of,Organisation,Person,Organisation

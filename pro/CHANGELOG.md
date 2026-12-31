@@ -380,5 +380,26 @@
   auto-subscribes/renews (<24 h left) via `DOCGRAPH_SP_WEBHOOK_URL` and
   delta-polls every **60 s** (was 3600) as the safety net; On-Prem polls only.
   `sharepoint-watch` service enabled in both compose files.
+- Controlled vocabularies & reference graphs (user mechanism request):
+  **vocabularies** — `vocab.py` loads CSV/TSV term sheets (term,aliases,type,
+  broader,definition), XLSX (openpyxl), and SKOS/RDF Turtle (rdflib, new `[vocab]`
+  extra) into versioned registries (`pro_vocabularies`/`pro_vocab_terms`);
+  reloads supersede the previous active version, never delete (append-only,
+  old versions queryable). Predicate sheets (name,aliases,subject_type,
+  object_type,transitive,symmetric,inverse) merge into the extraction ontology
+  (`Ontology` gains aliases/pred_types/rules fields; guided-decoding schema,
+  normalization, and reasoning rules all honor them). **Extraction binding**
+  per SharePoint source / enqueue / ingest (`--vocab`, `--vocab-mode`): open
+  mode links subjects/objects to preferred terms (exact → alias → trigram)
+  and assigns vocabulary types; closed mode drops out-of-vocabulary subjects
+  and predicates (literal values still allowed as objects). **Reference
+  graphs** — `reference.py` imports CSV/TSV edge lists, RDF/Turtle, GraphML
+  (networkx, round-trips our export), JSON nodes/edges into a SEPARATE
+  versioned layer (`pro_reference_graphs`/`pro_reference_triples`) — browsable
+  and searchable, never mixed into extracted-fact search/reasoning. Surfaces:
+  CLI vocab-load/-list/-terms + graph-load/-list/-triples, REST /vocabularies
+  (+terms) and /reference/graphs (+triples, +entity neighborhood), dashboard
+  **Vocabularies & Graphs** page (upload cards, registries, term/triple
+  browsers). Examples in examples/vocabularies + examples/reference.
 - Tests: 9 pure unit + Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.

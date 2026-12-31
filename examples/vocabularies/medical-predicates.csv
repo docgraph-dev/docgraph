@@ -1,0 +1,4 @@
+name,aliases,subject_type,object_type,transitive,symmetric,inverse
+contraindicated_for,contraindicated for|must not be used for,Drug,Disease,false,false,
+treats,treats|is used to treat|effective against,Treatment,Disease,false,false,treated_by
+broader_than,,Concept,Concept,true,false,narrower_than

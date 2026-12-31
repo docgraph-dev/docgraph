@@ -1,0 +1,5 @@
+term,aliases,type,broader,definition
+Employees,staff|permanent staff|workers,Person,,All company employees
+Annual Leave,annual leave|holiday|paid leave,Concept,,Paid time off entitlement
+Line Manager,line manager|supervisor,Person,,Employee's direct supervisor
+Leave Year,leave year|holiday year,Concept,,The annual period for leave entitlement

@@ -5,7 +5,7 @@ JSON schema (guided decoding enforces it), plus predicate normalization so
 
 import difflib
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -74,8 +74,8 @@ PREDICATE_TYPES = {
 }
 
 
-def predicate_type(predicate: str, role: str = "subject") -> str:
-    pair = PREDICATE_TYPES.get(predicate)
+def predicate_type(predicate: str, role: str = "subject", ont: "Ontology | None" = None) -> str:
+    pair = (ont.pred_types if ont is not None else PREDICATE_TYPES).get(predicate)
     if not pair:
         return "Concept"
     return pair[0] if role == "subject" else pair[1]
@@ -98,6 +98,13 @@ def _yaml_list(text: str, key: str) -> tuple[str, ...]:
 class Ontology:
     predicates: tuple[str, ...] = DEFAULT_PREDICATES
     entity_types: tuple[str, ...] = DEFAULT_ENTITY_TYPES
+    # vocabulary-merged extensions; excluded from eq/hash so chunk_schema's
+    # lru_cache keeps working (dict fields are unhashable)
+    aliases: dict = field(default_factory=lambda: dict(ALIASES), compare=False, hash=False)
+    pred_types: dict = field(default_factory=lambda: dict(PREDICATE_TYPES), compare=False, hash=False)
+    transitive: frozenset = field(default=TRANSITIVE, compare=False, hash=False)
+    symmetric: frozenset = field(default=SYMMETRIC, compare=False, hash=False)
+    inverse: dict = field(default_factory=lambda: dict(INVERSE), compare=False, hash=False)
 
     @classmethod
     def load(cls, path: str = ".docgraph/ontology.yaml") -> "Ontology":
@@ -121,7 +128,7 @@ class Ontology:
                 return learned[p]
         if p in self.predicates:
             return p
-        alias = ALIASES.get(raw.strip().lower()) or ALIASES.get(p)
+        alias = self.aliases.get(raw.strip().lower()) or self.aliases.get(p)
         if alias and alias in self.predicates:
             return alias
         close = difflib.get_close_matches(p, self.predicates, n=1, cutoff=0.8)

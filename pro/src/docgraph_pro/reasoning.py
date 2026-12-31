@@ -13,7 +13,7 @@ import json
 import networkx as nx
 
 from . import db
-from .ontology import INVERSE, SYMMETRIC, TRANSITIVE, Ontology, predicate_type
+from .ontology import Ontology, predicate_type
 
 
 def _name_type_map(conn) -> dict[str, str]:
@@ -43,6 +43,7 @@ def infer_relations(conn, ontology: Ontology | None = None,
     from .analytics import visible_facts
     from .resolve import norm_name
 
+    ont = ontology or Ontology.load()
     weights = {**RULE_WEIGHTS, **(rule_weights or {})}
     facts = [h for h in visible_facts(conn) if h.confidence >= min_confidence]
     # direct edge -> supporting fact id, per predicate; keep original casing
@@ -85,17 +86,17 @@ def infer_relations(conn, ontology: Ontology | None = None,
                         "confidence": conf})
 
     # symmetric: A p B -> B p A
-    for pred in SYMMETRIC:
+    for pred in ont.symmetric:
         for (a, b), fid in by_pred.get(pred, {}).items():
             emit(b, pred, a, "symmetric", [fid])
 
     # inverse: A p B -> B inverse(p) A
-    for pred, inv in INVERSE.items():
+    for pred, inv in ont.inverse.items():
         for (a, b), fid in by_pred.get(pred, {}).items():
             emit(b, inv, a, "inverse", [fid])
 
     # transitive closure: A p B, B p C -> A p C
-    for pred in TRANSITIVE:
+    for pred in ont.transitive:
         edges = by_pred.get(pred, {})
         if not edges:
             continue

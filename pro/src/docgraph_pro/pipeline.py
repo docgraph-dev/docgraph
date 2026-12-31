@@ -291,6 +291,8 @@ def ingest_paths(
     llm=None,
     progress=None,
     events: EventEmitter | None = None,
+    vocab_name: str | None = None,
+    vocab_mode: str | None = None,
 ) -> list[IngestReport]:
     llm = llm or _make_llm(settings)
     files = collect_paths(paths, recursive)
@@ -368,10 +370,13 @@ def ingest_paths(
 
         emb = embedder or get_embedder(settings)
         predicates = confidence.load_predicates()
-        ontology = Ontology.load()
+        from . import vocab
+
+        ontology = vocab.merge_ontology(conn, Ontology.load())
         # stable source identity for direct ingests: the normalized file path,
         # so editing a file and re-ingesting creates a linked version
-        source_info = {d: (str(p).replace("\\", "/"), None) for p, _, _, d in pending}
+        source_info = {d: (str(p).replace("\\", "/"), None, vocab_name, vocab_mode)
+                       for p, _, _, d in pending}
         reports.extend(
             _process_batch(conn, pending, settings, emb, llm, predicates, ontology,
                            emit, started, note, run_id=events.run_id if events else "",
@@ -615,11 +620,12 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
         emit("write", doc_id, str(p))
         try:
             # the only token-consuming call inside _write_doc is embedding
-            uri, smod = (source_info or {}).get(doc_id, (None, None))
+            uri, smod, vname, vmode = (source_info or {}).get(doc_id, (None, None, None, None))
             with cost.attribute(doc_id, "embed"):
                 n, ent_new, confs, anchors = _write_doc(
                     conn, doc_id, sha, p, meta, xs, emb, settings, predicates, emit, md=md,
-                    source_uri=uri, source_modified=smod
+                    source_uri=uri, source_modified=smod,
+                    vocab_name=vname, vocab_mode=vmode, ontology=ontology
                 )
             ti = tier_info.get(doc_id, {})
             metrics = db.record_doc_metrics(
@@ -698,7 +704,8 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
 
 
 def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emit=None, md=None,
-               source_uri=None, source_modified=None):
+               source_uri=None, source_modified=None,
+               vocab_name=None, vocab_mode=None, ontology=None):
     # Version lineage: same source + new content -> a new version whose facts
     # supersede the prior versions' matching facts. Re-ingesting identical
     # content (same doc_id) keeps its version; re-ingesting an OLD version never
@@ -732,14 +739,17 @@ def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emi
             ).fetchall()]
     conn.execute(
         "INSERT INTO pro_documents(id, sha256, path, title, doc_type, meta, "
-        "source_uri, version, source_modified) "
-        "VALUES (%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s) "
+        "source_uri, version, source_modified, vocab_name, vocab_mode) "
+        "VALUES (%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s) "
         "ON CONFLICT (id) DO UPDATE SET sha256=EXCLUDED.sha256, path=EXCLUDED.path, "
         "title=EXCLUDED.title, doc_type=EXCLUDED.doc_type, meta=EXCLUDED.meta, "
         "source_uri=COALESCE(EXCLUDED.source_uri, pro_documents.source_uri), "
-        "source_modified=COALESCE(EXCLUDED.source_modified, pro_documents.source_modified)",
+        "source_modified=COALESCE(EXCLUDED.source_modified, pro_documents.source_modified), "
+        "vocab_name=COALESCE(EXCLUDED.vocab_name, pro_documents.vocab_name), "
+        "vocab_mode=COALESCE(EXCLUDED.vocab_mode, pro_documents.vocab_mode)",
         (doc_id, sha, str(path), meta.title, meta.doc_type,
-         json.dumps(meta.model_dump(mode="json")), source_uri, version, source_modified),
+         json.dumps(meta.model_dump(mode="json")), source_uri, version, source_modified,
+         vocab_name, vocab_mode),
     )
     if prev_latest:
         conn.execute(
@@ -752,6 +762,21 @@ def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emi
     vf = meta.effective_from
     if vf is None and source_modified is not None and hasattr(source_modified, "date"):
         vf = source_modified.date()
+
+    # controlled-vocabulary binding: open mode links subjects/objects to
+    # preferred terms and assigns vocabulary types; closed mode additionally
+    # drops relations whose subject is out-of-vocabulary (objects must match
+    # or be literal values) or whose predicate is outside the merged ontology
+    vocab_id = None
+    closed = False
+    discarded = 0
+    if vocab_name:
+        from . import vocab as vocab_mod
+
+        v = vocab_mod.active_by_name(conn, vocab_name)
+        if v:
+            vocab_id = v["id"]
+            closed = (vocab_mode or v["mode"]) == "closed"
 
     seen: set[tuple] = set()
     rows: list[tuple] = []
@@ -766,14 +791,32 @@ def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emi
             if key in seen:
                 continue
             seen.add(key)
+            subj_raw, obj_raw = r.subject, r.object
             etype = types.get(resolve.norm_name(r.subject), "Concept")
             if etype == "Concept":
-                etype = predicate_type(r.predicate, "subject")
+                etype = predicate_type(r.predicate, "subject", ontology)
+            if vocab_id:
+                canonical, vtype, matched, _via = vocab_mod.link_term(
+                    conn, vocab_id, subj_raw)
+                if matched:
+                    subj_raw, etype = canonical, vtype
+                elif closed:
+                    discarded += 1
+                    continue
+                ocan, _ot, omatched, _ = vocab_mod.link_term(conn, vocab_id, obj_raw)
+                if omatched:
+                    obj_raw = ocan
+                elif closed and any(c.isalpha() for c in obj_raw):
+                    discarded += 1
+                    continue
+                if closed and ontology and r.predicate not in ontology.predicates:
+                    discarded += 1
+                    continue
             subject, _, created = resolve.resolve_entity(
-                conn, r.subject, etype, settings.resolve_threshold,
+                conn, subj_raw, etype, settings.resolve_threshold,
             )
             ent_new += int(created)
-            object_ = resolve.resolve_object(conn, r.object, settings.resolve_threshold)
+            object_ = resolve.resolve_object(conn, obj_raw, settings.resolve_threshold)
             sup = _link_supersedes(conn, old_ids, subject, r.predicate)
             conf = confidence.score_relation(
                 subject, r.predicate, object_, r.evidence,
@@ -792,7 +835,8 @@ def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emi
             )
 
     if not rows:
-        db.audit(conn, "ingest", {"doc_id": doc_id, "facts": 0})
+        db.audit(conn, "ingest", {"doc_id": doc_id, "facts": 0,
+                                  "vocab_discarded": discarded})
         return 0, ent_new, confs, anchors
 
     ids = [r[0] for r in conn.execute(
@@ -821,5 +865,6 @@ def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emi
     if emit:
         emit("embed", doc_id, str(path), vectors=len(ids), model=emb.model)
     db.audit(conn, "ingest", {"doc_id": doc_id, "facts": len(rows), "supersedes_links":
-                              sum(1 for r in rows if r[5] is not None)})
+                              sum(1 for r in rows if r[5] is not None),
+                              "vocab_discarded": discarded})
     return len(rows), ent_new, confs, anchors

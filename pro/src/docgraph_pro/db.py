@@ -34,6 +34,8 @@ CREATE TABLE IF NOT EXISTS pro_documents (
     version INT NOT NULL DEFAULT 1,
     superseded_by TEXT,
     source_modified TIMESTAMPTZ,
+    vocab_name TEXT,
+    vocab_mode TEXT,
     ingested_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 -- idx_documents_source (source_uri, version DESC) is created in migrate()
@@ -176,6 +178,8 @@ CREATE TABLE IF NOT EXISTS pro_queue (
     force BOOLEAN NOT NULL DEFAULT FALSE,
     source_uri TEXT,
     source_modified TIMESTAMPTZ,
+    vocab_name TEXT,
+    vocab_mode TEXT,
     attempts INT NOT NULL DEFAULT 0,
     max_attempts INT NOT NULL DEFAULT 3,
     retry_after TIMESTAMPTZ,
@@ -368,6 +372,73 @@ CREATE TABLE IF NOT EXISTS pro_calibration_model (
     trained_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+CREATE TABLE IF NOT EXISTS pro_vocabularies (
+    id BIGSERIAL PRIMARY KEY,
+    name TEXT NOT NULL,
+    version INT NOT NULL DEFAULT 1,
+    format TEXT NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'open',
+    status TEXT NOT NULL DEFAULT 'active',
+    term_count INT NOT NULL DEFAULT 0,
+    predicate_count INT NOT NULL DEFAULT 0,
+    superseded_by BIGINT,
+    loaded_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (name, version)
+);
+CREATE TABLE IF NOT EXISTS pro_vocab_terms (
+    id BIGSERIAL PRIMARY KEY,
+    vocab_id BIGINT NOT NULL REFERENCES pro_vocabularies(id),
+    term TEXT NOT NULL,
+    norm_term TEXT NOT NULL,
+    aliases TEXT[] NOT NULL DEFAULT '{}',
+    type TEXT NOT NULL DEFAULT 'Concept',
+    broader TEXT,
+    definition TEXT,
+    source_uri TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_vocab_terms_lookup ON pro_vocab_terms (vocab_id, norm_term);
+CREATE INDEX IF NOT EXISTS idx_vocab_terms_trgm ON pro_vocab_terms USING gin (term gin_trgm_ops);
+CREATE TABLE IF NOT EXISTS pro_vocab_predicates (
+    id BIGSERIAL PRIMARY KEY,
+    vocab_id BIGINT NOT NULL REFERENCES pro_vocabularies(id),
+    name TEXT NOT NULL,
+    aliases TEXT[] NOT NULL DEFAULT '{}',
+    subject_type TEXT NOT NULL DEFAULT 'Concept',
+    object_type TEXT NOT NULL DEFAULT 'Concept',
+    is_transitive BOOLEAN NOT NULL DEFAULT FALSE,
+    is_symmetric BOOLEAN NOT NULL DEFAULT FALSE,
+    inverse TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_vocab_preds ON pro_vocab_predicates (vocab_id, name);
+
+CREATE TABLE IF NOT EXISTS pro_reference_graphs (
+    id BIGSERIAL PRIMARY KEY,
+    name TEXT NOT NULL,
+    version INT NOT NULL DEFAULT 1,
+    format TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    triple_count INT NOT NULL DEFAULT 0,
+    superseded_by BIGINT,
+    loaded_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (name, version)
+);
+CREATE TABLE IF NOT EXISTS pro_reference_triples (
+    id BIGSERIAL PRIMARY KEY,
+    graph_id BIGINT NOT NULL REFERENCES pro_reference_graphs(id),
+    subject TEXT NOT NULL,
+    predicate TEXT NOT NULL,
+    object TEXT NOT NULL,
+    subject_type TEXT,
+    object_type TEXT,
+    confidence REAL NOT NULL DEFAULT 1.0,
+    valid_from DATE,
+    valid_to DATE,
+    source_uri TEXT,
+    recorded_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_ref_triples_subj ON pro_reference_triples (graph_id, subject);
+CREATE INDEX IF NOT EXISTS idx_ref_triples_obj ON pro_reference_triples (graph_id, object);
+
 CREATE TABLE IF NOT EXISTS pro_daily_metrics (
     day DATE PRIMARY KEY,
     docs_done INT NOT NULL DEFAULT 0,
@@ -410,6 +481,8 @@ CREATE TABLE IF NOT EXISTS pro_sharepoint_sources (
     subscription_id TEXT,
     subscription_expires TIMESTAMPTZ,
     client_state TEXT,
+    vocab_name TEXT,
+    vocab_mode TEXT,
     last_sync TIMESTAMPTZ,
     last_status TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -678,10 +751,13 @@ def migrate(conn: Connection, dim: int) -> None:
         "ON pro_documents (source_uri, version DESC)"
     )
     for col, ddl in (("subscription_id", "TEXT"), ("subscription_expires", "TIMESTAMPTZ"),
-                     ("client_state", "TEXT")):
+                     ("client_state", "TEXT"), ("vocab_name", "TEXT"), ("vocab_mode", "TEXT")):
         conn.execute(
             f"ALTER TABLE pro_sharepoint_sources ADD COLUMN IF NOT EXISTS {col} {ddl}"
         )
+    for col, ddl in (("vocab_name", "TEXT"), ("vocab_mode", "TEXT")):
+        conn.execute(f"ALTER TABLE pro_queue ADD COLUMN IF NOT EXISTS {col} {ddl}")
+        conn.execute(f"ALTER TABLE pro_documents ADD COLUMN IF NOT EXISTS {col} {ddl}")
     conn.execute(
         "INSERT INTO pro_settings(key, value) VALUES ('vector_dim', %s) "
         "ON CONFLICT (key) DO NOTHING",
@@ -736,12 +812,14 @@ def truncate_all(conn: Connection) -> None:
         "pro_evaluations, pro_champions, pro_routing, pro_ml_routing, "
         "pro_conf_calibration, pro_corroboration, pro_inferred, "
         "pro_negative_examples, pro_calibration_model, "
-        "pro_sharepoint_sources, pro_daily_metrics RESTART IDENTITY CASCADE"
+        "pro_sharepoint_sources, pro_daily_metrics, pro_vocab_terms, pro_vocab_predicates, "
+        "pro_vocabularies, pro_reference_triples, pro_reference_graphs RESTART IDENTITY CASCADE"
     )
     conn.commit()
-    from . import analytics  # lazy: analytics imports db
+    from . import analytics, vocab  # lazy: analytics imports db
 
     analytics.clear_graph_cache()
+    vocab._CACHE.clear()  # identities restart; cached versions would be stale
 
 
 def record_doc_metrics(conn, doc_id: str, kind: str, proposed: int, kept: int,
@@ -1132,13 +1210,15 @@ def corroboration_list(conn, limit: int = 100) -> list[dict]:
 
 
 def add_sharepoint_source(conn, name, backend, site_url, drive_id="", library="",
-                          folder="") -> int:
+                          folder="", vocab_name="", vocab_mode="") -> int:
     row = conn.execute(
-        "INSERT INTO pro_sharepoint_sources(name, backend, site_url, drive_id, library, folder) "
-        "VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT (name) DO UPDATE SET "
+        "INSERT INTO pro_sharepoint_sources(name, backend, site_url, drive_id, library, "
+        "folder, vocab_name, vocab_mode) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (name) DO UPDATE SET "
         "backend=EXCLUDED.backend, site_url=EXCLUDED.site_url, drive_id=EXCLUDED.drive_id, "
-        "library=EXCLUDED.library, folder=EXCLUDED.folder RETURNING id",
-        (name, backend, site_url, drive_id, library, folder),
+        "library=EXCLUDED.library, folder=EXCLUDED.folder, "
+        "vocab_name=EXCLUDED.vocab_name, vocab_mode=EXCLUDED.vocab_mode RETURNING id",
+        (name, backend, site_url, drive_id, library, folder, vocab_name, vocab_mode),
     ).fetchone()
     conn.commit()
     return row[0]
@@ -1148,12 +1228,14 @@ def sharepoint_sources(conn) -> list[dict]:
     # client_state is a webhook secret — never exposed via the API/CLI listing
     rows = conn.execute(
         "SELECT id, name, backend, site_url, drive_id, library, folder, enabled, "
-        "last_sync, last_status, subscription_id, subscription_expires "
+        "last_sync, last_status, subscription_id, subscription_expires, "
+        "vocab_name, vocab_mode "
         "FROM pro_sharepoint_sources ORDER BY name"
     ).fetchall()
     return [{"id": i, "name": n, "backend": b, "site_url": u, "drive_id": d,
              "library": lib, "folder": f, "enabled": en,
              "last_sync": ls.isoformat() if ls else None, "last_status": st,
              "subscription_id": sub,
-             "subscription_expires": se.isoformat() if se else None}
-            for i, n, b, u, d, lib, f, en, ls, st, sub, se in rows]
+             "subscription_expires": se.isoformat() if se else None,
+             "vocab_name": vn, "vocab_mode": vm}
+            for i, n, b, u, d, lib, f, en, ls, st, sub, se, vn, vm in rows]
