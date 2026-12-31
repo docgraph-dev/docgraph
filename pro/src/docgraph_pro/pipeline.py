@@ -293,6 +293,7 @@ def ingest_paths(
     events: EventEmitter | None = None,
     vocab_name: str | None = None,
     vocab_mode: str | None = None,
+    vocab_version: int | None = None,
 ) -> list[IngestReport]:
     llm = llm or _make_llm(settings)
     files = collect_paths(paths, recursive)
@@ -375,7 +376,7 @@ def ingest_paths(
         ontology = vocab.merge_ontology(conn, Ontology.load())
         # stable source identity for direct ingests: the normalized file path,
         # so editing a file and re-ingesting creates a linked version
-        source_info = {d: (str(p).replace("\\", "/"), None, vocab_name, vocab_mode)
+        source_info = {d: (str(p).replace("\\", "/"), None, vocab_name, vocab_mode, vocab_version)
                        for p, _, _, d in pending}
         reports.extend(
             _process_batch(conn, pending, settings, emb, llm, predicates, ontology,
@@ -620,12 +621,13 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
         emit("write", doc_id, str(p))
         try:
             # the only token-consuming call inside _write_doc is embedding
-            uri, smod, vname, vmode = (source_info or {}).get(doc_id, (None, None, None, None))
+            uri, smod, vname, vmode, vver = (source_info or {}).get(
+                doc_id, (None, None, None, None, None))
             with cost.attribute(doc_id, "embed"):
                 n, ent_new, confs, anchors = _write_doc(
                     conn, doc_id, sha, p, meta, xs, emb, settings, predicates, emit, md=md,
                     source_uri=uri, source_modified=smod,
-                    vocab_name=vname, vocab_mode=vmode, ontology=ontology
+                    vocab_name=vname, vocab_mode=vmode, vocab_version=vver, ontology=ontology
                 )
             ti = tier_info.get(doc_id, {})
             metrics = db.record_doc_metrics(
@@ -705,7 +707,7 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
 
 def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emit=None, md=None,
                source_uri=None, source_modified=None,
-               vocab_name=None, vocab_mode=None, ontology=None):
+               vocab_name=None, vocab_mode=None, vocab_version=None, ontology=None):
     # Version lineage: same source + new content -> a new version whose facts
     # supersede the prior versions' matching facts. Re-ingesting identical
     # content (same doc_id) keeps its version; re-ingesting an OLD version never
@@ -737,19 +739,44 @@ def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emi
                 "SELECT id FROM pro_documents WHERE source_uri = %s AND id <> %s "
                 "AND version < %s", (source_uri, doc_id, version),
             ).fetchall()]
+    # controlled-vocabulary binding: open mode links subjects/objects to
+    # preferred terms and assigns vocabulary types; closed mode additionally
+    # drops relations whose subject is out-of-vocabulary (objects must match
+    # or be literal values) or whose predicate is outside the merged ontology
+    vocab_id = None
+    closed = False
+    discarded = 0
+    if vocab_version or vocab_name:
+        from . import vocab as vocab_mod
+
+        if vocab_version:
+            # explicit version binding (canary): staged versions allowed
+            vrow = conn.execute(
+                "SELECT mode FROM pro_vocabularies WHERE id = %s", (vocab_version,)
+            ).fetchone()
+            if vrow:
+                vocab_id = vocab_version
+                closed = (vocab_mode or vrow[0]) == "closed"
+        else:
+            v = vocab_mod.active_by_name(conn, vocab_name)
+            if v:
+                vocab_id = v["id"]
+                closed = (vocab_mode or v["mode"]) == "closed"
+
     conn.execute(
         "INSERT INTO pro_documents(id, sha256, path, title, doc_type, meta, "
-        "source_uri, version, source_modified, vocab_name, vocab_mode) "
-        "VALUES (%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s) "
+        "source_uri, version, source_modified, vocab_name, vocab_mode, vocab_version) "
+        "VALUES (%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s,%s) "
         "ON CONFLICT (id) DO UPDATE SET sha256=EXCLUDED.sha256, path=EXCLUDED.path, "
         "title=EXCLUDED.title, doc_type=EXCLUDED.doc_type, meta=EXCLUDED.meta, "
         "source_uri=COALESCE(EXCLUDED.source_uri, pro_documents.source_uri), "
         "source_modified=COALESCE(EXCLUDED.source_modified, pro_documents.source_modified), "
         "vocab_name=COALESCE(EXCLUDED.vocab_name, pro_documents.vocab_name), "
-        "vocab_mode=COALESCE(EXCLUDED.vocab_mode, pro_documents.vocab_mode)",
+        "vocab_mode=COALESCE(EXCLUDED.vocab_mode, pro_documents.vocab_mode), "
+        "vocab_version=COALESCE(EXCLUDED.vocab_version, pro_documents.vocab_version)",
         (doc_id, sha, str(path), meta.title, meta.doc_type,
          json.dumps(meta.model_dump(mode="json")), source_uri, version, source_modified,
-         vocab_name, vocab_mode),
+         vocab_name, vocab_mode, vocab_id),
     )
     if prev_latest:
         conn.execute(
@@ -762,21 +789,6 @@ def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emi
     vf = meta.effective_from
     if vf is None and source_modified is not None and hasattr(source_modified, "date"):
         vf = source_modified.date()
-
-    # controlled-vocabulary binding: open mode links subjects/objects to
-    # preferred terms and assigns vocabulary types; closed mode additionally
-    # drops relations whose subject is out-of-vocabulary (objects must match
-    # or be literal values) or whose predicate is outside the merged ontology
-    vocab_id = None
-    closed = False
-    discarded = 0
-    if vocab_name:
-        from . import vocab as vocab_mod
-
-        v = vocab_mod.active_by_name(conn, vocab_name)
-        if v:
-            vocab_id = v["id"]
-            closed = (vocab_mode or v["mode"]) == "closed"
 
     seen: set[tuple] = set()
     rows: list[tuple] = []

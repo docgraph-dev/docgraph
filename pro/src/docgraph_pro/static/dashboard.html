@@ -591,9 +591,9 @@
     </div>
     <div class="tablewrap" style="margin-top:16px">
       <table>
-        <caption>Active vocabularies — bind per SharePoint source or per enqueue (--vocab)</caption>
-        <thead><tr><th>Name</th><th>Version</th><th>Terms</th><th>Predicates</th>
-        <th>Mode</th><th>Format</th><th>Loaded</th></tr></thead>
+        <caption>Vocabulary versions — staged versions need ontologist approval; additive changes auto-activate</caption>
+        <thead><tr><th>Name</th><th>Version</th><th>Status</th><th>Terms</th><th>Predicates</th>
+        <th>Mode</th><th>Format</th><th>Loaded</th><th></th></tr></thead>
         <tbody id="vocab-rows"></tbody>
       </table>
       <div class="empty" id="vocab-empty">No vocabularies loaded yet.</div>
@@ -2326,7 +2326,7 @@ async function browseTriples() {
 
 async function pollVocab() {
   try {
-    const [vs, gs] = await Promise.all([fetch("/vocabularies"), fetch("/reference/graphs")]);
+    const [vs, gs] = await Promise.all([fetch("/vocabularies?all=true"), fetch("/reference/graphs")]);
     if (vs.status === 401) { location = "/login"; return; }
     const vocabs = vs.ok ? await vs.json() : [];
     const graphs = gs.ok ? await gs.json() : [];
@@ -2336,16 +2336,37 @@ async function pollVocab() {
     for (const v of vocabs) {
       const tr = document.createElement("tr");
       tr.style.cursor = "default";
+      const badge = v.status === "active" ? "<span class='badge done'>active</span>" :
+        v.status === "staged" ? "<span class='badge running'>staged</span>" :
+        v.status === "rejected" ? "<span class='badge failed'>rejected</span>" :
+        "<span class='badge queued'>superseded</span>";
+      const issues = (v.errors || []).concat(v.warnings || []);
+      const actions = v.status === "staged" ?
+        "<button class='act ok' data-vapprove='" + v.id + "'>approve</button> " +
+        "<button class='act bad' data-vreject='" + v.id + "'>reject</button>" : "";
       tr.innerHTML = "<td class='doc'>" + esc(v.name) + "</td>" +
         "<td class='time'>v" + v.version + "</td>" +
+        "<td title='" + esc(issues.join("\n") || "validation clean") + "'>" + badge +
+        (issues.length ? " <small class='stage'>" + issues.length + " issue(s)</small>" : "") + "</td>" +
         "<td class='time'>" + v.terms + "</td>" +
         "<td class='time'>" + v.predicates + "</td>" +
         "<td class='time'>" + esc(v.mode) + "</td>" +
         "<td class='time'>" + esc(v.format) + "</td>" +
-        "<td class='time'>" + fmtT(v.loaded_at) + "</td>";
+        "<td class='time'>" + fmtT(v.loaded_at) + "</td>" +
+        "<td>" + actions + "</td>";
       vb.appendChild(tr);
     }
-    fillPick($("vocab-pick"), vocabs.map((v) => v.name));
+    vb.querySelectorAll("[data-vapprove]").forEach((b) => b.addEventListener("click", async () => {
+      b.disabled = true;
+      await fetch("/vocabularies/" + b.dataset.vapprove + "/approve", { method: "POST" });
+      pollVocab();
+    }));
+    vb.querySelectorAll("[data-vreject]").forEach((b) => b.addEventListener("click", async () => {
+      b.disabled = true;
+      await fetch("/vocabularies/" + b.dataset.vreject + "/reject", { method: "POST" });
+      pollVocab();
+    }));
+    fillPick($("vocab-pick"), vocabs.filter((v) => v.status === "active").map((v) => v.name));
     const gb = $("graph-rows");
     gb.innerHTML = "";
     $("graph-empty").hidden = graphs.length > 0;

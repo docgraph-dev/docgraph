@@ -91,12 +91,12 @@ def refine_document(
     predicates = confidence.load_predicates()
 
     doc = conn.execute(
-        "SELECT path, title, doc_type, meta, vocab_name, vocab_mode "
+        "SELECT path, title, doc_type, meta, vocab_name, vocab_mode, vocab_version "
         "FROM pro_documents WHERE id = %s", (doc_id,)
     ).fetchone()
     if not doc:
         raise SystemExit(f"No document {doc_id}")
-    path, title, doc_type, meta_json, vname, vmode = doc
+    path, title, doc_type, meta_json, vname, vmode, vver = doc
     from pathlib import Path
 
     from docgraph.models import DocMeta
@@ -228,7 +228,7 @@ def refine_document(
         with cost.attribute(doc_id, "embed"):
             added, _, new_confs, new_anchors = _write_doc(
                 conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emit, md=md,
-                vocab_name=vname, vocab_mode=vmode, ontology=ont
+                vocab_name=vname, vocab_mode=vmode, vocab_version=vver, ontology=ont
             )
 
     # 5) metrics

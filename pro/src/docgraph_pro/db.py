@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS pro_documents (
     source_modified TIMESTAMPTZ,
     vocab_name TEXT,
     vocab_mode TEXT,
+    vocab_version BIGINT,
     ingested_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 -- idx_documents_source (source_uri, version DESC) is created in migrate()
@@ -180,6 +181,7 @@ CREATE TABLE IF NOT EXISTS pro_queue (
     source_modified TIMESTAMPTZ,
     vocab_name TEXT,
     vocab_mode TEXT,
+    vocab_version BIGINT,
     attempts INT NOT NULL DEFAULT 0,
     max_attempts INT NOT NULL DEFAULT 3,
     retry_after TIMESTAMPTZ,
@@ -379,11 +381,21 @@ CREATE TABLE IF NOT EXISTS pro_vocabularies (
     format TEXT NOT NULL,
     mode TEXT NOT NULL DEFAULT 'open',
     status TEXT NOT NULL DEFAULT 'active',
+    change_class TEXT NOT NULL DEFAULT 'initial',
     term_count INT NOT NULL DEFAULT 0,
     predicate_count INT NOT NULL DEFAULT 0,
     superseded_by BIGINT,
     loaded_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (name, version)
+);
+CREATE TABLE IF NOT EXISTS pro_vocab_validations (
+    id BIGSERIAL PRIMARY KEY,
+    vocab_id BIGINT NOT NULL REFERENCES pro_vocabularies(id),
+    passed BOOLEAN NOT NULL,
+    change_class TEXT NOT NULL DEFAULT 'initial',
+    errors JSONB NOT NULL DEFAULT '[]',
+    warnings JSONB NOT NULL DEFAULT '[]',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE TABLE IF NOT EXISTS pro_vocab_terms (
     id BIGSERIAL PRIMARY KEY,
@@ -483,6 +495,7 @@ CREATE TABLE IF NOT EXISTS pro_sharepoint_sources (
     client_state TEXT,
     vocab_name TEXT,
     vocab_mode TEXT,
+    vocab_version BIGINT,
     last_sync TIMESTAMPTZ,
     last_status TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -755,9 +768,16 @@ def migrate(conn: Connection, dim: int) -> None:
         conn.execute(
             f"ALTER TABLE pro_sharepoint_sources ADD COLUMN IF NOT EXISTS {col} {ddl}"
         )
-    for col, ddl in (("vocab_name", "TEXT"), ("vocab_mode", "TEXT")):
+    for col, ddl in (("vocab_name", "TEXT"), ("vocab_mode", "TEXT"),
+                     ("vocab_version", "BIGINT")):
         conn.execute(f"ALTER TABLE pro_queue ADD COLUMN IF NOT EXISTS {col} {ddl}")
         conn.execute(f"ALTER TABLE pro_documents ADD COLUMN IF NOT EXISTS {col} {ddl}")
+    conn.execute(
+        "ALTER TABLE pro_sharepoint_sources ADD COLUMN IF NOT EXISTS vocab_version BIGINT"
+    )
+    conn.execute(
+        "ALTER TABLE pro_vocabularies ADD COLUMN IF NOT EXISTS change_class TEXT NOT NULL DEFAULT 'initial'"
+    )
     conn.execute(
         "INSERT INTO pro_settings(key, value) VALUES ('vector_dim', %s) "
         "ON CONFLICT (key) DO NOTHING",
@@ -813,7 +833,8 @@ def truncate_all(conn: Connection) -> None:
         "pro_conf_calibration, pro_corroboration, pro_inferred, "
         "pro_negative_examples, pro_calibration_model, "
         "pro_sharepoint_sources, pro_daily_metrics, pro_vocab_terms, pro_vocab_predicates, "
-        "pro_vocabularies, pro_reference_triples, pro_reference_graphs RESTART IDENTITY CASCADE"
+        "pro_vocabularies, pro_vocab_validations, pro_reference_triples, pro_reference_graphs "
+        "RESTART IDENTITY CASCADE"
     )
     conn.commit()
     from . import analytics, vocab  # lazy: analytics imports db
@@ -1210,15 +1231,17 @@ def corroboration_list(conn, limit: int = 100) -> list[dict]:
 
 
 def add_sharepoint_source(conn, name, backend, site_url, drive_id="", library="",
-                          folder="", vocab_name="", vocab_mode="") -> int:
+                          folder="", vocab_name="", vocab_mode="", vocab_version=None) -> int:
     row = conn.execute(
         "INSERT INTO pro_sharepoint_sources(name, backend, site_url, drive_id, library, "
-        "folder, vocab_name, vocab_mode) "
-        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (name) DO UPDATE SET "
+        "folder, vocab_name, vocab_mode, vocab_version) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (name) DO UPDATE SET "
         "backend=EXCLUDED.backend, site_url=EXCLUDED.site_url, drive_id=EXCLUDED.drive_id, "
         "library=EXCLUDED.library, folder=EXCLUDED.folder, "
-        "vocab_name=EXCLUDED.vocab_name, vocab_mode=EXCLUDED.vocab_mode RETURNING id",
-        (name, backend, site_url, drive_id, library, folder, vocab_name, vocab_mode),
+        "vocab_name=EXCLUDED.vocab_name, vocab_mode=EXCLUDED.vocab_mode, "
+        "vocab_version=EXCLUDED.vocab_version RETURNING id",
+        (name, backend, site_url, drive_id, library, folder, vocab_name, vocab_mode,
+         vocab_version),
     ).fetchone()
     conn.commit()
     return row[0]
@@ -1229,7 +1252,7 @@ def sharepoint_sources(conn) -> list[dict]:
     rows = conn.execute(
         "SELECT id, name, backend, site_url, drive_id, library, folder, enabled, "
         "last_sync, last_status, subscription_id, subscription_expires, "
-        "vocab_name, vocab_mode "
+        "vocab_name, vocab_mode, vocab_version "
         "FROM pro_sharepoint_sources ORDER BY name"
     ).fetchall()
     return [{"id": i, "name": n, "backend": b, "site_url": u, "drive_id": d,
@@ -1237,5 +1260,5 @@ def sharepoint_sources(conn) -> list[dict]:
              "last_sync": ls.isoformat() if ls else None, "last_status": st,
              "subscription_id": sub,
              "subscription_expires": se.isoformat() if se else None,
-             "vocab_name": vn, "vocab_mode": vm}
-            for i, n, b, u, d, lib, f, en, ls, st, sub, se, vn, vm in rows]
+             "vocab_name": vn, "vocab_mode": vm, "vocab_version": vv}
+            for i, n, b, u, d, lib, f, en, ls, st, sub, se, vn, vm, vv in rows]

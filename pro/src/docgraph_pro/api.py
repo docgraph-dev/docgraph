@@ -469,9 +469,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/vocabularies")
     async def vocab_upload(file: UploadFile = File(...), name: str = Form(""),
-                           mode: str = Form("open")):
+                           mode: str = Form("open"), activate: str = Form("")):
         """Load a controlled vocabulary (CSV/TSV/XLSX/SKOS-Turtle/RDF) as a new
-        version; the previous active version is superseded, never deleted."""
+        version. Validation gates activation: errors reject, structural changes
+        stage for approval, additive changes auto-activate (hybrid policy).
+        activate=true/false overrides; the previous active version is superseded,
+        never deleted."""
         import tempfile
 
         from . import vocab
@@ -480,18 +483,79 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
             tmp.write(await file.read())
             tmp_path = tmp.name
+        override = True if activate == "true" else False if activate == "false" else None
         try:
             with conn() as c:
-                return vocab.load_vocabulary(c, tmp_path, name=name or None, mode=mode)
+                return vocab.load_vocabulary(
+                    c, tmp_path, name=name or None, mode=mode, activate=override,
+                    auto_additive=app.state.settings.vocab_auto_additive)
         finally:
             Path(tmp_path).unlink(missing_ok=True)
 
     @app.get("/vocabularies")
-    def vocab_list():
+    def vocab_list(all: bool = False):
         from . import vocab
 
         with conn() as c:
-            return vocab.active_vocabularies(c)
+            return vocab.list_versions(c) if all else vocab.active_vocabularies(c)
+
+    @app.get("/vocabularies/{vocab_id}/validation")
+    def vocab_validation(vocab_id: int):
+        with conn() as c:
+            row = c.execute(
+                "SELECT passed, change_class, errors, warnings, created_at "
+                "FROM pro_vocab_validations WHERE vocab_id = %s ORDER BY id DESC LIMIT 1",
+                (vocab_id,),
+            ).fetchone()
+        if not row:
+            raise HTTPException(404, "no validation report")
+        return {"passed": row[0], "change_class": row[1], "errors": row[2],
+                "warnings": row[3], "created_at": row[4].isoformat()}
+
+    @app.get("/vocabularies/{vocab_id}/diff")
+    def vocab_diff(vocab_id: int):
+        from . import vocab
+
+        with conn() as c:
+            return vocab.version_diff(c, vocab_id)
+
+    @app.get("/vocabularies/{vocab_id}/impact")
+    def vocab_impact(vocab_id: int, budget: int | None = None):
+        from . import vocab
+
+        with conn() as c:
+            return vocab.impact_analysis(c, vocab_id, budget_tokens=budget)
+
+    @app.post("/vocabularies/{vocab_id}/approve")
+    def vocab_approve(vocab_id: int):
+        from . import vocab
+
+        with conn() as c:
+            return vocab.approve_version(c, vocab_id, actor="dashboard")
+
+    @app.post("/vocabularies/{vocab_id}/reject")
+    def vocab_reject(vocab_id: int):
+        from . import vocab
+
+        with conn() as c:
+            return vocab.reject_version(c, vocab_id, actor="dashboard")
+
+    @app.post("/vocabularies/rollback")
+    def vocab_rollback(body: dict):
+        from . import vocab
+
+        name = body.get("name")
+        if not name:
+            raise HTTPException(400, "name required")
+        with conn() as c:
+            return vocab.rollback(c, name, actor="dashboard")
+
+    @app.get("/vocabularies/{vocab_id}/canary")
+    def vocab_canary(vocab_id: int):
+        from . import vocab
+
+        with conn() as c:
+            return vocab.canary_report(c, vocab_id)
 
     @app.get("/vocabularies/{name}/terms")
     def vocab_terms(name: str, q: str = "", limit: int = 50, offset: int = 0):

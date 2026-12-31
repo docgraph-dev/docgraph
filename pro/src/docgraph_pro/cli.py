@@ -1231,31 +1231,115 @@ def vocab_load(ctx: typer.Context, path: str,
                name: Optional[str] = typer.Option(None, "--name"),
                mode: str = typer.Option("open", "--mode", help="open | closed"),
                predicates: Optional[str] = typer.Option(None, "--predicates",
-                   help="Optional predicate sheet (name,aliases,subject_type,object_type,...)")):
+                   help="Optional predicate sheet (name,aliases,subject_type,object_type,...)"),
+               stage: bool = typer.Option(False, "--stage", help="Force staging for approval"),
+               activate: bool = typer.Option(False, "--activate", help="Force activation (human approval)")):
     """Load a controlled vocabulary (CSV/TSV/XLSX/SKOS-Turtle/RDF) as a new
-    version; the previous active version is superseded, never deleted."""
+    version. Validation gates activation: errors reject, structural changes
+    stage for ontologist approval, additive changes auto-activate."""
+    from . import db, vocab
+
+    settings = _settings(ctx)
+    override = True if activate else False if stage else None
+    with db.connection(settings) as conn:
+        r = vocab.load_vocabulary(conn, path, name=name, mode=mode, predicates_path=predicates,
+                                  activate=override, auto_additive=settings.vocab_auto_additive)
+    val = r["validation"]
+    print(f"[bold]{r['name']} v{r['version']}[/]: {r['terms']} terms, "
+          f"{r['predicates']} predicates ({r['format']}, mode={mode}) -> [bold]{r['status']}[/] "
+          f"({val['change_class']})")
+    for e in val["errors"]:
+        print(f"[red]  error: {e}[/]")
+    for w in val["warnings"]:
+        print(f"[yellow]  warning: {w}[/]")
+    if r["status"] == "staged":
+        print(f"[dim]review impact: docgraph pro vocab-impact {r['id']} · "
+              f"approve: docgraph pro vocab-approve {r['id']}[/]")
+
+
+@app.command(name="vocab-approve")
+def vocab_approve(ctx: typer.Context, vocab_id: int):
+    """Approve a staged vocabulary version (ontologist decision) — activates it
+    and supersedes the previous active version."""
     from . import db, vocab
 
     with db.connection(_settings(ctx)) as conn:
-        r = vocab.load_vocabulary(conn, path, name=name, mode=mode, predicates_path=predicates)
-    print(f"[bold]{r['name']} v{r['version']}[/]: {r['terms']} terms, "
-          f"{r['predicates']} predicates ({r['format']}, mode={mode})")
+        r = vocab.approve_version(conn, vocab_id)
+    print(f"version {r['vocab_id']} active")
+
+
+@app.command(name="vocab-reject")
+def vocab_reject(ctx: typer.Context, vocab_id: int):
+    """Reject a staged vocabulary version."""
+    from . import db, vocab
+
+    with db.connection(_settings(ctx)) as conn:
+        r = vocab.reject_version(conn, vocab_id)
+    print(f"version {r['vocab_id']} rejected")
+
+
+@app.command(name="vocab-rollback")
+def vocab_rollback(ctx: typer.Context, name: str):
+    """Reactivate the most recent superseded version (append-only governance)."""
+    from . import db, vocab
+
+    with db.connection(_settings(ctx)) as conn:
+        r = vocab.rollback(conn, name)
+    print(f"'{r['name']}' rolled back to v{r['active_version']}")
+
+
+@app.command(name="vocab-diff")
+def vocab_diff(ctx: typer.Context, vocab_id: int,
+               as_json: bool = typer.Option(False, "--json")):
+    """Diff a vocabulary version against the current active one."""
+    from . import db, vocab
+
+    with db.connection(_settings(ctx)) as conn:
+        d = vocab.version_diff(conn, vocab_id)
+    if as_json:
+        print(jsonlib.dumps(d, indent=2))
+        return
+    for k, vals in d.items():
+        print(f"{k}: {', '.join(vals) if vals else '—'}")
+
+
+@app.command(name="vocab-impact")
+def vocab_impact(ctx: typer.Context, vocab_id: int,
+                 budget: Optional[int] = typer.Option(None, "--budget", help="Token budget gate"),
+                 as_json: bool = typer.Option(False, "--json")):
+    """Impact analysis: affected documents, estimated re-ingestion tokens (from
+    measured cost attribution), and a dry-run relink sample."""
+    from . import db, vocab
+
+    with db.connection(_settings(ctx)) as conn:
+        r = vocab.impact_analysis(conn, vocab_id, budget_tokens=budget)
+    if as_json:
+        print(jsonlib.dumps(r, indent=2))
+        return
+    print(f"[bold]{r['name']} v{r['version']}[/] ({r['status']}) — "
+          f"affected docs: {r['affected_docs']}")
+    print(f"estimated re-ingest: {r['estimated_tokens']:,} tokens "
+          f"(avg {r['avg_tokens_per_doc']:,}/doc)"
+          + (f" · budget {budget:,}: {'OK' if r['budget_ok'] else 'EXCEEDED'}" if budget else ""))
+    print(f"sample relink: {r['sample_relinks']}/{r['sample_size']} facts would change canonical form")
 
 
 @app.command(name="vocab-list")
-def vocab_list(ctx: typer.Context, as_json: bool = typer.Option(False, "--json")):
-    """List active controlled vocabularies."""
+def vocab_list(ctx: typer.Context, as_json: bool = typer.Option(False, "--json"),
+               all_versions: bool = typer.Option(False, "--all", help="Include staged/rejected/superseded")):
+    """List controlled vocabularies (active by default, --all for every version)."""
     from . import db, vocab
 
     with db.connection(_settings(ctx)) as conn:
-        rows = vocab.active_vocabularies(conn)
+        rows = vocab.list_versions(conn) if all_versions else vocab.active_vocabularies(conn)
     if as_json:
         print(jsonlib.dumps(rows, indent=2))
         return
     for v in rows:
+        status = v.get("status", "active")
         print(f"{v['name']:20s} v{v['version']}  {v['terms']} terms, "
-              f"{v['predicates']} predicates  mode={v['mode']}  ({v['format']})")
-    print(f"{len(rows)} active vocabulary(ies)")
+              f"{v['predicates']} predicates  mode={v['mode']}  {status}  ({v['format']})")
+    print(f"{len(rows)} vocabulary version(s)")
 
 
 @app.command(name="vocab-terms")
