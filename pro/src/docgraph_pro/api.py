@@ -384,7 +384,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/upload")
     async def upload(files: list[UploadFile] = File(...),
                      relpaths: str = Form("[]"), label: str = Form(""),
-                     force: bool = Form(False)):
+                     force: bool = Form(False), vocab: str = Form(""),
+                     vocab_mode: str = Form("")):
         """Browser folder upload: save files under the uploads dir (preserving
         relative paths), then enqueue them for the worker fleet."""
         from . import queue
@@ -415,7 +416,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             dest.write_bytes(data)
             saved.append(str(dest))
         result = queue.enqueue(saved, settings, recursive=False, force=force,
-                               label=label or "browser upload")
+                               label=label or "browser upload",
+                               vocab_name=vocab or None, vocab_mode=vocab_mode or None)
         return {"saved": len(saved), **result}
 
     async def _sync_sharepoint_source(name: str):
