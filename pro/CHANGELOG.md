@@ -269,5 +269,16 @@
   `claim_batch` orders simple < standard < dense so cheap regex-tier documents
   batch together instead of waiting behind multi-chunk LLM documents (the old
   batch barrier made 0.1 s documents wait ~400 s for their batch's slowest).
+- Format-aware extraction + throughput: **CSV parses to markdown tables**;
+  a deterministic **table tier** (row label × column header → cell value,
+  verbatim row evidence, 2000-relation cap) merges into the regex tier, and the
+  evidence gate accepts short markdown rows as complete structured claims
+  (coverage + numeric anchoring unchanged). PPTX image placeholders stripped;
+  extraction prompt gains slide/bullet verbatim-evidence guidance. Extraction
+  chunks 6000 → 12000 chars (overlap 400 → 200) halve LLM call count; workers
+  run concurrency 6 / batch 12 against a tuned llama-server (12 slots, 64K ctx,
+  `--cache-reuse 256`). Measured on the same 32 medical docs: **741 s → 290 s
+  (2.6×)**; mixed-format fleet trial: CSV 0/5 → 2000/2000 + 900/900 kept,
+  XLSX/PDF/HTML/DOCX now win on the cheap tier (e.g. arXiv PDF 1450 facts).
 - Tests: 9 pure unit + Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.
