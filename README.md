@@ -27,9 +27,38 @@ endpoint (local Ollama/vLLM or Azure OpenAI). Documents never leave your machine
 
     docgraph serve --db .docgraph/graph.db
 
+## DocGraph Pro — the production edition
+
+[pro/](pro/README.md) is the governed, fast edition on **Postgres + pgvector**, mounted
+onto the core CLI as `docgraph pro` (core is never modified). It adds:
+
+- **Hybrid retrieval** (BM25 + pgvector ANN, RRF fusion), entity resolution, graph
+  analytics (PageRank, communities, paths), and graph-aware search.
+- **Append-only bitemporal governance**: fact chains, reviews, corrections, and
+  `as_of`/`known_at` time travel — fact rows are never mutated or deleted.
+- **Version lineage**: a content change at the same source ingests as a new version
+  whose facts auto-supersede the old; every past state stays reconstructable.
+- **Multi-format ingestion** (PDF/DOCX/PPTX/XLSX/HTML/email/scans via docling) with a
+  cascading **regex → GLiNER → LLM → judge-gated big LLM** extractor.
+- **Controlled vocabularies & reference graphs**: load CSV/XLSX/SKOS taxonomies
+  (versioned, open/closed extraction binding) and import existing graphs (CSV/RDF/
+  GraphML/JSON) into a separate reference layer.
+- **Near-real-time SharePoint sync** (Graph webhooks + 60 s delta polling), Online and
+  On-Prem.
+- **Per-document token cost attribution** and daily **Reports** (charts, CSV/JSON export).
+- **Self-correct → self-learn → self-improve loop**: entailment verification with
+  grounding guard + consensus, learned aliases/few-shot/negatives, champion/challenger
+  promotion, cost-aware routing, drift alerts, active-learning review queue.
+- **Queue + worker fleet** for corpus-scale ingestion (SKIP LOCKED claiming, bulk
+  enqueue, partitioning + retention tooling), a password-gated live team dashboard,
+  REST API, and extended MCP tools.
+
+Production sizing and runbooks for 18M+ documents: [pro/PRODUCTION.md](pro/PRODUCTION.md).
+
 ## Status
 
-Early (v0.x): substring retrieval, heuristic supersession, mutating valid_to.
-Append-only history corrections and entity resolution are next.
+Core is early (v0.x): substring retrieval, heuristic supersession, mutating valid_to.
+Pro is the production path — append-only governance, hybrid retrieval, and the full
+feature set above.
 
 Apache-2.0 · https://docgraph.co.uk

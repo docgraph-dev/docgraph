@@ -4,8 +4,15 @@ The governed, fast edition of [DocGraph](../README.md). Same promise — any doc
 evidence-backed bitemporal knowledge graph out — on **Postgres + pgvector**. Pro adds hybrid
 retrieval, entity resolution, append-only governance, graph analytics, multi-format ingestion
 (PDF / Word / PowerPoint / Excel / scans), a cascading **regex → ML → LLM** extractor,
-per-document accuracy metrics and refinement, a live team dashboard with an ops console, a
-REST API, extended MCP tools, and a closed **self-correct → self-learn → self-improve** loop.
+per-document accuracy metrics and refinement, **per-document token cost attribution**,
+**version lineage with automatic temporal supersession**, **controlled vocabularies and
+reference-graph integration**, **near-real-time SharePoint sync**, daily **Reports** with
+CSV/JSON export, a password-gated live team dashboard with an ops console, a REST API,
+extended MCP tools, and a closed **self-correct → self-learn → self-improve** loop.
+
+Production sizing for corpus-scale deployments (18M+ documents): see
+**[PRODUCTION.md](PRODUCTION.md)** — topology, GPU fleet sizing, the fact-store decision
+gate, and provisioning/backfill runbooks.
 
 Pro is a **plugin package**: it mounts itself onto the core CLI as `docgraph pro` through
 the `docgraph.plugins` entry point. Core is never modified and never hard-imports Pro.
@@ -17,6 +24,8 @@ the `docgraph.plugins` entry point. Core is never modified and never hard-import
 
     # 2. Install Pro (from this repo)
     uv pip install -e ./pro
+    # extras: [pdf] docling formats · [ml] GLiNER · [sharepoint] httpx · [vocab] rdflib+openpyxl
+    uv pip install -e "./pro[pdf,ml,sharepoint,vocab]"
     # or, once published:
     uv tool install "docgraph-pro[pdf]"
 
@@ -33,8 +42,12 @@ scanning from extraction with the durable Postgres queue:
     docgraph pro queue                                                # depth, throughput, workers
 
 - **Horizontal scale**: any number of worker processes/containers claim batches with
-  `SELECT … FOR UPDATE SKIP LOCKED` — no coordination, no double processing.
+  `SELECT … FOR UPDATE SKIP LOCKED` — no coordination, no double processing. The claim
+  path is covered by a partial expression index (an index walk, not a sort over millions
+  of queued rows); enqueue inserts in bulk chunks (500 files/round-trip).
 - **Idempotent**: queue keyed by sha256; already-ingested documents are skipped.
+  `enqueue --force` revives done/dead rows for re-processing (actively claimed rows are
+  left alone) — the worker honors force end-to-end.
 - **Resilient**: retries with exponential backoff; dead-letter after `max_attempts`
   with the error preserved; every state change is auditable.
 - **Complexity-aware**: items carry a simple/standard/dense hint and a priority.
@@ -42,6 +55,15 @@ scanning from extraction with the durable Postgres queue:
   team watches the whole fleet live (queue depth, docs/min, per-worker counters).
 - **Path mapping**: `DOCGRAPH_PRO_PATH_MAP=host/prefix=container/prefix` lets workers
   in containers resolve paths enqueued from another filesystem view.
+- **Lifecycle at scale**: `pro/scripts/partition_large_tables.py` converts the append-only
+  operational tables (events, token usage, stage times, audit) to monthly partitions at
+  provisioning; `pro prune` drops expired partitions (90/30/365/730-day retention),
+  archives finished queue rows, and creates partitions ahead. `DOCGRAPH_PRO_STORAGE=cas`
+  shards uploads by sha prefix so directories stay small at millions of files.
+- **Scale-safe query paths**: contradiction/corroboration detection is doc-scoped with
+  indexed joins (never a full-corpus scan per ingest); whole-graph analytics run on a
+  bounded recent sample while ego drill-down is exact and indexed; `/documents` and
+  `/entities` are paginated.
 
 Throughput math: ingestion is LLM-bound. Point workers at a **vLLM** cluster
 (`DOCGRAPH_BASE_URL`), scale workers and inference replicas together, and keep
@@ -125,11 +147,11 @@ Auth is Azure AD **app-only** (client credentials): register an app with Graph
 
 Register sources and sync (CLI, REST API, or the dashboard's Upload page):
 
-    docgraph-pro sharepoint-add --name policies --site-url https://contoso.sharepoint.com/sites/policy --folder Policies/2026
+    docgraph-pro sharepoint-add --name policies --site-url https://contoso.sharepoint.com/sites/policy --folder Policies/2026 --vocab hr-vocabulary
     docgraph-pro sharepoint-add --name archive --backend onprem --site-url https://sp.corp/sites/hr --library "Shared Documents"
     docgraph-pro sharepoint-sync --name policies        # incremental
     docgraph-pro sharepoint-sync --all --full           # full re-list + re-enqueue
-    docgraph-pro sharepoint-watch --interval 3600       # scheduled incremental sync
+    docgraph-pro sharepoint-watch --interval 60         # near-real-time polling safety net
 
 Online syncs are **incremental** via the Graph delta query (the delta token is
 stored per source; an expired token falls back to a full enumeration). Files keep
@@ -137,9 +159,26 @@ their library folder structure under `<uploads_dir>/sharepoint/<name>/`, unchang
 files (size + mtime) are not re-downloaded, and sha256 dedupe skips known documents
 at enqueue. Remote deletions are recorded in the audit log only — the fact store is
 append-only. REST endpoints: `GET/POST /sharepoint/sources`, `POST /sharepoint/sync`
-(`{"name": ...}` or `{"all": true}`, optional `"full": true`). In compose, the
-`DOCGRAPH_SP_*` vars pass through to the dashboard; an optional `sharepoint-watch`
-service is included (commented) for scheduled syncs.
+(`{"name": ...}` or `{"all": true}`, optional `"full": true`). The `sharepoint-watch`
+service is **enabled** in both compose files (no sources configured = harmless no-op).
+
+**Near-real-time updates (Online)** — Graph change notifications push changes in
+seconds; 60 s delta polling covers dropped notifications and On-Prem (no webhooks):
+
+    docgraph-pro sharepoint-subscribe --name policies --url https://<public-host>/sharepoint/notifications
+    # or set DOCGRAPH_SP_WEBHOOK_URL — the watch loop subscribes and renews automatically
+
+The receiver (`POST /sharepoint/notifications`) performs Graph's validation handshake
+and is gated by a per-source `clientState` secret (exempt from the dashboard password —
+Graph cannot log in). Subscriptions expire (~3 days); the watch loop renews when <24 h
+remain. Latency budget: change → webhook → delta sync → enqueue → worker claim (≤1 s)
+→ extraction (seconds for cheap-tier docs, tens of seconds for LLM prose).
+
+**Version lineage** — every synced file has a stable source identity
+(`sp:<source>:<relpath>`). An updated file ingests as a **new version whose facts
+auto-supersede** the prior version's matching facts (append-only; `as_of`/`known_at`
+reconstruct every past state). `valid_from` defaults to the remote modification date.
+Sources can bind a controlled vocabulary (`--vocab`, `--vocab-mode open|closed`).
 
 ## Extraction accuracy
 
@@ -153,8 +192,14 @@ service is included (commented) for scheduled syncs.
   over-long paragraphs split at sentence boundaries, overlap is sentence-snapped —
   evidence is never cut in half.
 - **Hardened evidence gate**: verbatim match tolerates PDF dehyphenation; evidence
-  must be a clause (≥20 chars, ≥5 words) mentioning both subject and object, and
-  every numeric token (IDs, doses, years) must be anchored in the quote.
+  must be a clause (≥20 chars, ≥5 words; short markdown table rows ≥3 words/12 chars)
+  mentioning both subject and object, and every numeric token (IDs, doses, years) must
+  be anchored in the quote. **Bare values are not entities**: subjects need a letter
+  (no citation markers/percentages/float cells) and must not be pronoun-only phrases or
+  truncated clauses ending in a dangling function word (`For interpretation of the`);
+  uppercase acronyms (WHO, HER, AS) are exempt. The table tier skips placeholder cells
+  (`-`, `NA`, `(4)`) and numeric row labels; spreadsheet float artifacts
+  (`0.010000000000000009`) are rounded at parse time.
 - **Safe entity resolution**: names with different version/year digits never
   auto-merge; borderline trigram matches (0.70–0.85) become review aliases —
   `pro aliases`, `pro alias-approve`, `pro alias-reject`.
@@ -225,6 +270,81 @@ review, unconfirmed a `rejected` review, new discoveries are inserted as new
 facts; the fact rows themselves are never mutated. The dashboard drawer has a
 **Refine accuracy** button (also `POST /documents/{id}/refine`) with live progress
 over SSE and a before/after metrics history.
+
+## Token cost attribution & daily reports
+
+Every LLM call records its provider-reported usage against the **document and pipeline
+step** (`metadata`, `extract`, `big_extract`, `judge_gate`, `verify`, `refine_extract`,
+`refine_verify`, `embed` for endpoint embeddings). Usage accumulates per document and
+flushes to the append-only `pro_doc_usage` table when the write/verify/refine phase
+commits — failed writes keep their cost too.
+
+    docgraph pro usage doc:abc123        # whole-pipeline total + per-step breakdown
+    docgraph pro usage                   # top-cost documents ranking
+    docgraph pro usage doc:abc123 --json
+
+- **Dashboard**: the document drawer's **Token cost** panel (total, prompt/completion,
+  per-step × model table); the **Reports** page aggregates daily.
+- **REST**: `GET /documents/{id}/usage` · `GET /usage?limit=N`
+- **Events**: `done`/`verified` events and ingest reports carry `tokens`.
+
+**Reports page** — daily run summaries backed by the `pro_daily_metrics` rollup table
+(one row per day, refreshed after each worker batch/ingest run, past days lazily
+finalized): documents/day by outcome, facts/day, **tokens/day by pipeline step**,
+extraction tier mix, quality trends (gate / judge-verified / confidence), stage p95
+latency/day, the full daily table, top-cost documents, and a learning/graph coverage
+card. 7/30/90-day selector, **CSV/JSON export** (`GET /metrics/daily/export`). The
+Overview page carries a last-7-days strip (docs/day, tokens/day, success rate, gate rate).
+
+**Dashboard login** — set `DOCGRAPH_PRO_DASHBOARD_PASSWORD` (compose passthrough; keep it
+in gitignored `pro/.env`) to gate the dashboard and API: branded login page, signed
+HttpOnly session cookie (7 days), `/login` `/logout` `/session`. Empty password = open
+(dev/test default). Workers and MCP are unaffected.
+
+## Controlled vocabularies & reference graphs
+
+Users can load their own taxonomies and bring existing graphs — versioned, governed,
+and bound per source. The `[vocab]` extra (rdflib + openpyxl, both pure Python) is
+included in the container images.
+
+**Vocabularies** — CSV/TSV term sheets (`term,aliases,type,broader,definition`), XLSX,
+or SKOS/RDF Turtle (`prefLabel`/`altLabel`/`broader`/`definition`):
+
+    docgraph pro vocab-load taxonomy.csv --name hr --mode open
+    docgraph pro vocab-load ontology.ttl --name mesh
+    docgraph pro vocab-load terms.xlsx --predicates predicates.csv
+    docgraph pro vocab-list
+    docgraph pro vocab-terms hr "leave"
+
+- **Versioned & append-only**: reloads create a new version and supersede the previous
+  active one; old versions stay queryable.
+- **Predicate sheets** (`name,aliases,subject_type,object_type,transitive,symmetric,inverse`)
+  merge into the extraction ontology: the guided-decoding schema, predicate normalization,
+  and reasoning rules all honor them.
+- **Extraction binding** per SharePoint source / enqueue / ingest / browser upload
+  (`--vocab`, `--vocab-mode`):
+  - **open** (default): extracted subjects/objects link to preferred terms
+    (exact → alias → trigram fuzzy) and get vocabulary types; out-of-vocab terms pass
+    through unchanged.
+  - **closed**: relations with out-of-vocabulary subjects or predicates are dropped
+    (literal values still allowed as objects); drops are audited.
+- Browse: dashboard **Vocabularies & Graphs** page (upload cards, registries, term
+  browser), `GET /vocabularies`, `GET /vocabularies/{name}/terms?q=`.
+
+**Reference graphs** — import existing knowledge graphs into a **separate layer** that
+never mixes into extracted-fact search, reasoning, or corroboration:
+
+    docgraph pro graph-load edges.csv --name org        # CSV/TSV edge list
+    docgraph pro graph-load graph.ttl                   # RDF/Turtle
+    docgraph pro graph-load export.graphml              # round-trips our GraphML export
+    docgraph pro graph-load graph.json                  # {nodes, edges}
+    docgraph pro graph-list
+    docgraph pro graph-triples org "leave"
+
+Versioned like vocabularies; browsable via the dashboard triple browser,
+`GET /reference/graphs`, `GET /reference/graphs/{name}/triples?q=`, and
+`GET /reference/graphs/{name}/entity/{term}` (indexed neighborhood).
+Examples: `examples/vocabularies/`, `examples/reference/`.
 
 ## Self-correcting, self-learning, self-improving
 
@@ -323,7 +443,13 @@ correction, and measures/promotes better configurations — all append-only and 
   graph and the impact review queue.
 - **Literals vs entities** — value leaves (quantities/dates that aren't graph participants)
   attach to their subject as attributes rather than becoming nodes, so PageRank and
-  communities run over true entities instead of being skewed by values.
+  communities run over true entities instead of being skewed by values. Bare values never
+  become nodes even if older ingestions registered them as entities; value-subject facts
+  attach to the object entity, value-to-value rows stay stored but out of the graph.
+- **Bounded analytics at corpus scale** — whole-graph PageRank/communities/paths run on a
+  bounded recent-fact sample (200K facts); ego drill-down (`graph_view`, neighbors) is
+  exact via indexed SQL expansion. Full-graph exports beyond 500K facts are a batch job
+  (see PRODUCTION.md).
 - **Consistent entity typing** — predicate context infers types (`treats` → Treatment/Disease,
   `located_in` → …/Location) in the regex tier and write path, not blanket `Concept`.
 - **Reasoning** — rule-based link prediction (transitive `part_of`, symmetric
@@ -354,6 +480,11 @@ correction, and measures/promotes better configurations — all append-only and 
 | Formats | Markdown / text | PDF / DOCX / PPTX / XLSX / HTML / email / scans (docling) |
 | Extraction | single LLM pass | cascading regex → GLiNER → small LLM → judge-gated big LLM; accuracy metrics + refinement |
 | Self-improvement | — | verification + feedback, learned aliases / few-shot, champion promotion + routing + drift + review queue |
+| Versions | heuristic supersession | stable source identity, version lineage, auto-supersession on update, `pro versions` |
+| Vocabularies | fixed ontology | loadable CSV/XLSX/SKOS taxonomies + predicate sheets, open/closed per-source binding |
+| External graphs | — | reference-graph import (CSV/RDF/GraphML/JSON), separate versioned layer |
+| Cost | — | per-document per-step token attribution, daily reports, CSV/JSON export |
+| Connectors | — | SharePoint Online (Graph delta + webhooks) / On-Prem REST, near-real-time |
 | Speed | sequential LLM calls, no cache | global thread pool, sha256 incremental skip, batched writes, embedding cache |
 
 ## Bitemporal model (append-only)
@@ -371,6 +502,15 @@ Consequences you can rely on:
 - Rejecting a successor **revives** its predecessor (the bad claim never took effect).
 - Correcting a rejected fact hides the revived predecessor again (transitive chains).
 - `--known-at` reconstructs exactly what the system knew at any past instant.
+
+**Version lineage** — every ingestion carries a stable `source_uri` (SharePoint item
+path, or the normalized file path for folder/CLI ingests). A content change at the same
+source ingests as a **new version** (`pro_documents.version`, `superseded_by`) whose
+facts auto-supersede the prior versions' matching (subject, predicate) facts. Current
+queries see the latest version; time travel reconstructs the rest. Re-ingesting identical
+content never bumps the version; re-ingesting an old version never supersedes newer ones.
+Inspect: `pro versions <doc-id>` · `GET /documents/{id}/versions` · the drawer's
+**Version history** panel (click-through between versions).
 
 ## Speed design
 
@@ -423,10 +563,16 @@ configured for core (`DOCGRAPH_BASE_URL` / `DOCGRAPH_API_KEY`, model
 | `DOCGRAPH_PRO_JUDGE_SAMPLE` | `6` | facts sampled for the small→big judge gate |
 | `DOCGRAPH_PRO_VERIFY` | `1` | verification stage on ingest (self-correction) |
 | `DOCGRAPH_PRO_VERIFY_SAMPLE` | `8` | facts sampled for ingest verification |
+| `DOCGRAPH_PRO_DASHBOARD_PASSWORD` | _(empty)_ | dashboard/API login password; empty = open (dev default) |
+| `DOCGRAPH_PRO_UPLOAD_DIR` | `uploads` | shared upload directory (volume in compose) |
+| `DOCGRAPH_PRO_STORAGE` | `paths` | `paths` or `cas` (sha-prefix sharded content-addressed uploads) |
+| `DOCGRAPH_PRO_VERIFY_GUARD` | `0.8` | evidence coverage that protects a fact from a single judge reject |
+| `DOCGRAPH_PRO_VERIFY_CONSENSUS` | `1` | re-judge weakly-grounded rejects; quarantine only on consensus |
 | `DOCGRAPH_SP_TENANT_ID` | _(empty)_ | Azure AD tenant for SharePoint app-only auth |
 | `DOCGRAPH_SP_CLIENT_ID` | _(empty)_ | app registration client id |
 | `DOCGRAPH_SP_CLIENT_SECRET` | _(empty)_ | app registration client secret |
 | `DOCGRAPH_SP_TOKEN` | _(empty)_ | supplied bearer token (skips token acquisition) |
+| `DOCGRAPH_SP_WEBHOOK_URL` | _(empty)_ | public `https://<host>/sharepoint/notifications` for near-real-time push |
 
 Workers also read the core endpoint vars: `DOCGRAPH_BASE_URL`, `DOCGRAPH_MODEL`,
 `DOCGRAPH_API_KEY` (any OpenAI-compatible server — vLLM, llama-server, Ollama, Azure).
@@ -441,10 +587,13 @@ Every ingestion — CLI, API, or scheduled job — writes stage events to the
 watches the same live view.
 
 The dashboard is a **professional multi-page app** with a left sidebar organizing themed
-pages: **Overview** (live monitoring), **Knowledge Graph** (interactive viewer),
+pages: **Overview** (live monitoring + last-7-days strip), **Knowledge Graph** (interactive
+viewer), **Reports** (daily run-summary charts, cost leaderboard, CSV/JSON export),
 **Accuracy & Learning** (champion / drift / evaluations / routing / re-processing),
-**Review & Governance** (active-learning queue, aliases, dead-letter), and **Upload
-Documents**.
+**Review & Governance** (active-learning queue, aliases, dead-letter), **Vocabularies &
+Graphs** (taxonomy/reference-graph loading and browsing), and **Upload Documents**.
+Set `DOCGRAPH_PRO_DASHBOARD_PASSWORD` to require login (signed session cookie; empty =
+open dev default).
 
 **Folder upload** — point to documents to ingest, two ways:
 - **Browser upload**: choose or drag-and-drop a folder of documents; files upload via
@@ -475,7 +624,12 @@ a before → after detail view.
 - **Performance**: a throughput sparkline (docs/min, last 60 min) and per-stage p50 / p95
   latency from `pro_stage_times`.
 - **Document drawer**: accuracy metrics with history, an explicit before → after refinement
-  comparison, and a **Refine accuracy** button with live SSE progress.
+  comparison, a **Token cost** panel (whole pipeline + per-step × model), a **Version
+  history** panel (click-through between versions), and a **Refine accuracy** button with
+  live SSE progress.
+- **Reports page**: daily charts (outcomes, facts, tokens by step, tier mix, quality trends,
+  stage p95), 7/30/90-day selector, full daily table, CSV/JSON export, top-cost documents,
+  learning/graph coverage card.
 - **Self-improvement panels**: champion card, drift monitor (stable / DEGRADED), an
   evaluation-history F1 trend chart with inline **promote**, a cost-aware routing table with
   **Learn routing**, and an active-learning review queue with accept / reject.
@@ -491,8 +645,9 @@ FastAPI (`docgraph pro serve-api`), the same surface the dashboard uses.
 **Search & history** — `GET /health` · `GET /search?q=&as_of=&known_at=&limit=&mode=` ·
 `GET /history?term=` · `GET /facts/{id}/history`
 
-**Documents & entities** — `GET /documents` · `GET /documents/{id}/graph` ·
-`GET /documents/{id}/metrics` · `GET /entities` · `GET /reprocessed`
+**Documents & entities** — `GET /documents?limit=&offset=` · `GET /documents/{id}/graph` ·
+`GET /documents/{id}/metrics` · `GET /documents/{id}/usage` · `GET /documents/{id}/versions` ·
+`GET /entities?limit=&offset=` · `GET /reprocessed`
 
 **Governance (append-only)** — `POST /facts/{id}/correct` · `POST /facts/{id}/review` ·
 `GET /aliases` · `POST /aliases/{alias}/approve` · `POST /aliases/{alias}/reject` ·
@@ -508,6 +663,19 @@ FastAPI (`docgraph pro serve-api`), the same surface the dashboard uses.
 `GET /metrics/throughput` · `GET /metrics/stages` · `GET /evaluations` · `GET /champion` ·
 `POST /promote` · `GET /routing` · `POST /routing/learn` · `GET /drift` · `GET /review-queue`
 
+**Cost & reports** — `GET /usage?limit=` · `GET /metrics/daily?days=` ·
+`GET /metrics/daily/export?days=&format=csv|json` · `GET /metrics/coverage`
+
+**Vocabularies & reference graphs** — `POST /vocabularies` (multipart) · `GET /vocabularies` ·
+`GET /vocabularies/{name}/terms?q=` · `POST /reference/graphs` (multipart) ·
+`GET /reference/graphs` · `GET /reference/graphs/{name}/triples?q=` ·
+`GET /reference/graphs/{name}/entity/{term}`
+
+**SharePoint** — `GET/POST /sharepoint/sources` · `POST /sharepoint/sync` ·
+`POST /sharepoint/notifications` (Graph webhook receiver, clientState-gated)
+
+**Auth** — `GET/POST /login` · `POST /logout` · `GET /session`
+
 **Dashboard & live stream** — `GET /dashboard` · `GET /events` (SSE, `Last-Event-ID` replay)
 
 ## CLI at a glance
@@ -516,21 +684,36 @@ FastAPI (`docgraph pro serve-api`), the same surface the dashboard uses.
 
 | Group | Commands |
 |---|---|
-| Store | `migrate` · `reindex` · `bench` · `audit` |
-| Ingest & scale | `ingest` · `enqueue` · `worker` · `queue` · `corpus` |
-| Query | `search` · `history` · `entities` · `analytics` · `export` |
+| Store | `migrate` · `reindex` · `bench` · `audit` · `prune` |
+| Ingest & scale | `ingest` · `enqueue` (`--force`, `--vocab`) · `worker` · `queue` · `corpus` |
+| Query | `search` · `history` · `entities` · `analytics` · `export` · `versions` |
 | Governance | `correct` · `review` · `merge` · `aliases` · `alias-approve` · `alias-reject` |
-| Accuracy | `evaluate` · `metrics` · `reprocessed` · `refine` |
+| Accuracy & cost | `evaluate` · `metrics` · `reprocessed` · `refine` · `usage` |
+| Vocabularies & graphs | `vocab-load` · `vocab-list` · `vocab-terms` · `graph-load` · `graph-list` · `graph-triples` |
+| SharePoint | `sharepoint-add` · `sharepoint-sources` · `sharepoint-sync` · `sharepoint-watch` · `sharepoint-subscribe` |
 | Self-correction | `contradictions` · `feedback` |
 | Self-learning | `learn` · `export-training` |
-| Self-improvement | `evaluations` · `promote` · `champion` · `routing` · `drift` · `review-queue` |
+| Self-improvement | `evaluations` · `promote` · `champion` · `routing` · `drift` · `review-queue` · `improve-cycle` · `auto-improve` |
 | Serve | `serve-api` · `serve-mcp` |
 
 ## Development
 
     docker compose -f pro/docker-compose.yml up -d
-    uv pip install -e ./pro httpx
+    uv pip install -e "./pro[pdf,ml,sharepoint,vocab]" httpx
     uv run pytest pro/tests -q          # integration tests skip without Postgres
     uv run ruff check pro
+
+**Test isolation (important):** the test fixture truncates *every* pro table. Always
+point tests at a disposable database, never the live store:
+
+    # PowerShell
+    $env:DOCGRAPH_PRO_TEST_DSN="postgresql://docgraph:docgraph@localhost:55432/docgraph_test"
+    # cmd
+    set "DOCGRAPH_PRO_TEST_DSN=postgresql://docgraph:docgraph@localhost:55432/docgraph_test"
+    uv run pytest pro/tests -q
+
+The `docgraph_test` database exists on the compose Postgres; create it once with
+`CREATE DATABASE docgraph_test` if needed. Core `tests/` are SQLite-based and safe
+without the variable.
 
 Apache-2.0 · https://docgraph.co.uk
