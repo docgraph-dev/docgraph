@@ -39,6 +39,15 @@
   .bar > i { display: block; height: 100%; background: var(--run); width: 0%; transition: width .4s; }
   main { padding: 16px 20px 60px; }
   .tablewrap { overflow-x: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+  .monitor-head { display: flex; align-items: center; gap: 10px; width: 100%;
+                  padding: 12px 14px; background: none; border: none; cursor: pointer; text-align: left; }
+  .monitor-head:hover { background: var(--bg); }
+  .monitor-title { font-weight: 600; }
+  .monitor-head .chev { width: 16px; height: 16px; flex: none; color: var(--ink3); transition: transform .15s; }
+  .monitor.open .chev { transform: rotate(90deg); }
+  .monitor-hint { margin-left: auto; font-size: 12px; color: var(--ink3); }
+  .monitor-inner { border: none; border-radius: 0; box-shadow: none; }
+  #live-monitor-body { padding: 0 14px 12px; }
   table { border-collapse: collapse; width: 100%; min-width: 860px; }
   caption { text-align: left; padding: 10px 14px; color: var(--ink2); font-size: 12px;
             border-bottom: 1px solid var(--line); }
@@ -270,7 +279,15 @@
 <main>
   <div class="page-head"><h2 id="page-title">Overview</h2><p id="page-desc">Live ingestion monitoring — pipelines, documents, throughput and the worker fleet.</p></div>
 
-  <div class="tablewrap" data-page="overview">
+  <section class="tablewrap monitor" data-page="overview" id="live-monitor">
+    <button class="monitor-head" id="monitor-toggle" aria-expanded="false" aria-controls="live-monitor-body">
+      <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+      <span class="monitor-title">Live ingestion monitoring</span>
+      <span class="stage" id="monitor-summary">—</span>
+      <span class="monitor-hint" id="monitor-hint">expand</span>
+    </button>
+    <div id="live-monitor-body" hidden>
+    <div class="tablewrap monitor-inner">
     <table>
       <caption>Pipelines — grouped runs · click a pipeline to drill into its documents &amp; stages</caption>
       <thead><tr>
@@ -283,7 +300,7 @@
     <div class="empty" id="pipeline-empty" hidden>No pipelines yet.</div>
   </div>
 
-  <div class="tablewrap" data-page="overview" style="margin-top:16px">
+    <div class="tablewrap monitor-inner" style="margin-top:12px">
     <div class="controls">
       <input id="doc-search" type="search" placeholder="filter documents…" aria-label="filter documents">
       <select id="doc-status" aria-label="status filter">
@@ -314,14 +331,16 @@
       — it will appear here live.
     </div>
   </div>
-  <div class="legend" data-page="overview" aria-hidden="true">
-    <span><i style="background:var(--s1)"></i>parse</span>
-    <span><i style="background:var(--s2)"></i>metadata (LLM)</span>
-    <span><i style="background:var(--s3)"></i>extract (LLM)</span>
-    <span><i style="background:var(--s4)"></i>resolve + write</span>
-    <span><i style="background:var(--s5)"></i>embed</span>
-    <span style="margin-left:auto">timeline widths = share of document wall time</span>
-  </div>
+    <div class="legend" aria-hidden="true">
+      <span><i style="background:var(--s1)"></i>parse</span>
+      <span><i style="background:var(--s2)"></i>metadata (LLM)</span>
+      <span><i style="background:var(--s3)"></i>extract (LLM)</span>
+      <span><i style="background:var(--s4)"></i>resolve + write</span>
+      <span><i style="background:var(--s5)"></i>embed</span>
+      <span style="margin-left:auto">timeline widths = share of document wall time</span>
+    </div>
+    </div>
+  </section>
 
   <div class="tablewrap page" data-page="graph" style="margin-top:16px">
     <div class="controls">
@@ -588,6 +607,30 @@ function stageChips(rs) {
   return parts.join(" ") || "<span class='stage'>idle</span>";
 }
 
+// ---- collapsible live monitor (collapsed by default; state persisted) ----
+let monitorOpen = localStorage.getItem("dg-monitor-open") === "1";
+function setMonitor(open) {
+  monitorOpen = open;
+  $("live-monitor-body").hidden = !open;
+  $("live-monitor").classList.toggle("open", open);
+  $("monitor-toggle").setAttribute("aria-expanded", String(open));
+  $("monitor-hint").textContent = open ? "collapse" : "expand";
+  localStorage.setItem("dg-monitor-open", open ? "1" : "0");
+}
+$("monitor-toggle").addEventListener("click", () => setMonitor(!monitorOpen));
+function renderMonitorSummary() {
+  const active = runs.filter((r) => !r.finished_at).length;
+  let running = 0;
+  for (const rs of runState.values()) running += rs.docStage ? rs.docStage.size : 0;
+  const done = runs.reduce((n, r) => n + (r.done || 0), 0);
+  const failed = runs.reduce((n, r) => n + (r.failed || 0), 0);
+  $("monitor-summary").textContent =
+    runs.length + " pipeline" + (runs.length === 1 ? "" : "s") +
+    (active ? " · " + active + " active" : "") +
+    (running ? " · " + running + " running" : "") +
+    " · " + done + " done" + (failed ? " · " + failed + " failed" : "");
+}
+
 function renderPipelines() {
   const tb = $("pipeline-rows");
   tb.innerHTML = "";
@@ -621,9 +664,10 @@ function renderPipelines() {
       "<td class='facts'>" + (meta.skipped || 0) + "</td>" +
       "<td class='facts'>" + (meta.facts || 0) + "</td>" +
       "<td class='time'>" + elapsed + "</td>";
-    tr.addEventListener("click", () => { selectRun(id, true); $("cap").scrollIntoView({ behavior: "smooth", block: "start" }); });
+    tr.addEventListener("click", () => { setMonitor(true); selectRun(id, true); $("cap").scrollIntoView({ behavior: "smooth", block: "start" }); });
     tb.appendChild(tr);
   }
+  renderMonitorSummary();
 }
 
 async function pollRuns() {
@@ -1185,7 +1229,7 @@ $("close").addEventListener("click", () => { $("drawer").classList.remove("open"
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") { $("drawer").classList.remove("open"); openDoc = null; }
 });
-$("runsel").addEventListener("change", (e) => selectRun(e.target.value, true));
+$("runsel").addEventListener("change", (e) => { setMonitor(true); selectRun(e.target.value, true); });
 $("follow").addEventListener("change", (e) => {
   following = e.target.checked;
   if (following && runs.length) selectRun(runs[0].run_id, false);
@@ -1858,6 +1902,7 @@ $("doc-next").addEventListener("click", () => { docPage++; renderRows(); });
   setInterval(pollAliases, 8000);
   pollImprove();
   setInterval(pollImprove, 8000);
+  setMonitor(monitorOpen);
   showPage("overview");
 })();
 </script>
