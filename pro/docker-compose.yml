@@ -99,7 +99,7 @@ services:
       DOCGRAPH_MODEL: qwen2.5-3b
       DOCGRAPH_API_KEY: EMPTY
       DOCGRAPH_PRO_EMBED_PROVIDER: local
-      DOCGRAPH_PRO_CONCURRENCY: "4"
+      DOCGRAPH_PRO_CONCURRENCY: "6"
       DOCGRAPH_PRO_LLM_TIMEOUT: "300"
       DOCGRAPH_PRO_PATH_MAP: benchmarks/corpus=/data/corpus
       DOCGRAPH_PRO_UPLOAD_DIR: /data/uploads
@@ -110,7 +110,7 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    command: ["docgraph-pro", "worker", "--concurrency", "4", "--batch", "8"]
+    command: ["docgraph-pro", "worker", "--concurrency", "6", "--batch", "12"]
     deploy:
       replicas: 2
 
