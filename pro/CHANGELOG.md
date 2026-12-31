@@ -291,5 +291,12 @@
   a "Token cost" panel in the dashboard document drawer, and `tokens` in
   done/verified events + ingest reports. Documents ingested before this pass have
   no usage rows; cost accrues from new ingestions and refinements.
+- Queue-level force re-ingestion: `force` now propagates end-to-end — `pro_queue.force`
+  column, `enqueue --force` revives a done/dead row (status/attempts reset, moved to
+  the new job; actively claimed rows are left alone), `claim_batch` returns it, and
+  the worker's sha256 skip check honors it. Previously force existed only at enqueue
+  scan time, so requeued known documents were silently `skipped` by workers and never
+  re-processed (found during the cost-attribution corpus re-ingest: 228/290 docs
+  marked done with zero work). Regression test: `test_force_enqueue_reprocesses_known_doc`.
 - Tests: 9 pure unit + Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.

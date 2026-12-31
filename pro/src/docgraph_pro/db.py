@@ -163,6 +163,7 @@ CREATE TABLE IF NOT EXISTS pro_queue (
     complexity TEXT NOT NULL DEFAULT 'standard',
     status TEXT NOT NULL DEFAULT 'queued',
     priority INT NOT NULL DEFAULT 0,
+    force BOOLEAN NOT NULL DEFAULT FALSE,
     attempts INT NOT NULL DEFAULT 0,
     max_attempts INT NOT NULL DEFAULT 3,
     retry_after TIMESTAMPTZ,
@@ -615,6 +616,9 @@ def migrate(conn: Connection, dim: int) -> None:
         conn.execute(
             f"ALTER TABLE pro_facts ADD COLUMN IF NOT EXISTS {col} {ddl}"
         )
+    conn.execute(
+        "ALTER TABLE pro_queue ADD COLUMN IF NOT EXISTS force BOOLEAN NOT NULL DEFAULT FALSE"
+    )
     conn.execute(
         "INSERT INTO pro_settings(key, value) VALUES ('vector_dim', %s) "
         "ON CONFLICT (key) DO NOTHING",

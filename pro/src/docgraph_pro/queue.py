@@ -62,10 +62,18 @@ def enqueue(
             ).fetchone():
                 known += 1
                 continue
+            # force re-enqueue revives a done/dead row for re-processing; a row
+            # actively claimed by a worker is left alone (reported as duplicate)
             row = conn.execute(
-                "INSERT INTO pro_queue(job_id, path, sha256, doc_id, complexity, priority) "
-                "VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT (sha256) DO NOTHING RETURNING id",
-                (job_id, str(p), sha, f"doc:{sha[:12]}", complexity_of(len(data)), priority),
+                "INSERT INTO pro_queue(job_id, path, sha256, doc_id, complexity, priority, force) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s) "
+                "ON CONFLICT (sha256) DO UPDATE SET "
+                "job_id=EXCLUDED.job_id, path=EXCLUDED.path, force=EXCLUDED.force, "
+                "status='queued', attempts=0, retry_after=NULL, last_error=NULL, "
+                "claimed_by=NULL, claimed_at=NULL, finished_at=NULL "
+                "WHERE pro_queue.status <> 'claimed' AND EXCLUDED.force "
+                "RETURNING id",
+                (job_id, str(p), sha, f"doc:{sha[:12]}", complexity_of(len(data)), priority, force),
             ).fetchone()
             if row:
                 inserted += 1
@@ -100,7 +108,7 @@ def claim_batch(conn, worker_id: str, batch: int) -> list[tuple]:
             LIMIT %s
             FOR UPDATE SKIP LOCKED
         )
-        RETURNING id, job_id, path, sha256, doc_id, complexity, attempts, max_attempts
+        RETURNING id, job_id, path, sha256, doc_id, complexity, attempts, max_attempts, force
         """,
         (worker_id, batch),
     ).fetchall()

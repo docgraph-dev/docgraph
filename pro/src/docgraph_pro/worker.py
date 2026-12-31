@@ -84,7 +84,7 @@ def _run_batch(conn, items, settings, emb, llm, predicates, worker_id, log, note
     emitters: dict[str, EventEmitter] = {}
     doc_job: dict[str, str] = {}
     path_job: dict[str, str] = {}
-    for qid, job_id, path, sha, doc_id, complexity, attempts, max_attempts in items:
+    for qid, job_id, path, sha, doc_id, complexity, attempts, max_attempts, force in items:
         emitters.setdefault(job_id, EventEmitter(settings, job_id))
         if doc_id:
             doc_job[doc_id] = job_id
@@ -112,7 +112,7 @@ def _run_batch(conn, items, settings, emb, llm, predicates, worker_id, log, note
             mapped = queue.map_path(path, settings)
             futs[qid] = pool.submit(pro_parse, mapped)
         for item in items:
-            qid, job_id, path, sha, doc_id, complexity, attempts, max_attempts = item
+            qid, job_id, path, sha, doc_id, complexity, attempts, max_attempts, force = item
             t0 = time.perf_counter()
             try:
                 md, got_sha = futs[qid].result()
@@ -126,7 +126,7 @@ def _run_batch(conn, items, settings, emb, llm, predicates, worker_id, log, note
                 fail_q.append((qid, "file changed since enqueue"))
                 continue
             emit("parse", doc_id, path, sha=sha, chars=len(md), complexity=complexity)
-            if conn.execute(
+            if not force and conn.execute(
                 "SELECT 1 FROM pro_documents WHERE sha256 = %s", (sha,)
             ).fetchone():
                 emit("skipped", doc_id, path, reason="unchanged (sha256)")

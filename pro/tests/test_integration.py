@@ -419,6 +419,30 @@ def test_worker_end_to_end(conn, settings, docs, embedder, fake_llm, monkeypatch
     assert conn.execute("SELECT count(*) FROM pro_workers").fetchone()[0] == 1
 
 
+def test_force_enqueue_reprocesses_known_doc(conn, settings, docs, embedder, fake_llm, monkeypatch):
+    from docgraph_pro import queue
+    from docgraph_pro.worker import run_worker
+
+    monkeypatch.setattr("docgraph_pro.worker.get_embedder", lambda s: embedder)
+    monkeypatch.setattr("docgraph_pro.worker._make_llm", lambda s: fake_llm)
+    queue.enqueue([str(docs[0])], settings, label="first")
+    run_worker(settings, worker_id="w-force", batch=10, once=True)
+    assert conn.execute("SELECT count(*) FROM pro_documents").fetchone()[0] == 1
+
+    # plain re-enqueue dedupes; force revives the done row for re-processing
+    assert queue.enqueue([str(docs[0])], settings)["enqueued"] == 0
+    r2 = queue.enqueue([str(docs[0])], settings, force=True, label="rerun")
+    assert r2["enqueued"] == 1
+    res = run_worker(settings, worker_id="w-force", batch=10, once=True)
+    assert res["processed"] == 1 and res["failed"] == 0
+    stages = [e[0] for e in conn.execute(
+        "SELECT stage FROM pro_events WHERE run_id = %s ORDER BY id", (r2["job_id"],)
+    ).fetchall()]
+    assert "done" in stages and "skipped" not in stages
+    # append-only: the re-ingest adds a second fact row, never mutates the first
+    assert conn.execute("SELECT count(*) FROM pro_facts").fetchone()[0] == 2
+
+
 def test_worker_retry_then_dead_letter(conn, settings, embedder, tmp_path, monkeypatch):
     from docgraph_pro import queue
     from docgraph_pro.worker import run_worker
