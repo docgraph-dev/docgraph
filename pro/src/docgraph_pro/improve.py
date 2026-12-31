@@ -385,7 +385,7 @@ def improve_cycle(conn) -> dict:
     positive + negative examples, binned + feature calibration), re-learn cost-aware
     and ML-tier routing, and check drift. Drift degradation triggers the re-learning
     above (already run) and is audited. Designed to be called on a schedule."""
-    from . import learning
+    from . import learning, vocab
 
     learned = learning.learn(conn)
     routing = learn_routing(conn)
@@ -394,11 +394,23 @@ def improve_cycle(conn) -> dict:
     if drift.get("degraded"):
         db.audit(conn, "drift_relearn",
                  {"verified_drop": drift.get("verified_drop")}, "auto-improve")
+    # vocabulary self-correction: mine OOV/mislink proposals for ontologist
+    # review, and auto-rollback a degraded version once evidence is sufficient
+    proposals = vocab.mine_proposals(conn)
+    vocab_alerts = []
+    for v in vocab.active_vocabularies(conn):
+        rep = vocab.canary_report(conn, v["id"])
+        if rep["verdict"] == "rollback" and rep["n_canary"] >= 20:
+            rb = vocab.rollback(conn, v["name"], actor="auto-drift")
+            vocab_alerts.append({"name": v["name"], "rolled_back_to": rb["active_version"],
+                                 "reason": rep["reason"]})
     db.audit(conn, "improve_cycle",
              {"aliases": len(learned["aliases_promoted"]),
               "examples": learned["examples_mined"],
               "negatives": learned["negatives_mined"],
               "routing_rows": len(routing), "ml_rows": len(ml_routing),
-              "drift_degraded": bool(drift.get("degraded"))}, "auto-improve")
+              "drift_degraded": bool(drift.get("degraded")),
+              "vocab_proposals": proposals, "vocab_rollbacks": len(vocab_alerts)}, "auto-improve")
     conn.commit()
-    return {"learn": learned, "routing": routing, "ml_routing": ml_routing, "drift": drift}
+    return {"learn": learned, "routing": routing, "ml_routing": ml_routing, "drift": drift,
+            "vocab_proposals": proposals, "vocab_alerts": vocab_alerts}

@@ -155,7 +155,8 @@ CREATE TABLE IF NOT EXISTS pro_doc_metrics (
     extraction_tier TEXT NOT NULL DEFAULT 'llm',
     tier1_score REAL,
     escalated BOOLEAN NOT NULL DEFAULT FALSE,
-    reprocess_reason TEXT
+    reprocess_reason TEXT,
+    vocab_id BIGINT
 );
 CREATE INDEX IF NOT EXISTS idx_doc_metrics ON pro_doc_metrics (doc_id, id DESC);
 
@@ -397,6 +398,37 @@ CREATE TABLE IF NOT EXISTS pro_vocab_validations (
     warnings JSONB NOT NULL DEFAULT '[]',
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE TABLE IF NOT EXISTS pro_vocab_oov (
+    id BIGSERIAL PRIMARY KEY,
+    vocab_name TEXT NOT NULL,
+    surface TEXT NOT NULL,
+    norm_surface TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'subject',
+    doc_type TEXT,
+    hits INT NOT NULL DEFAULT 1,
+    sample_evidence TEXT,
+    first_seen TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_seen TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (vocab_name, norm_surface, role)
+);
+CREATE INDEX IF NOT EXISTS idx_vocab_oov_hits ON pro_vocab_oov (vocab_name, hits DESC);
+CREATE TABLE IF NOT EXISTS pro_vocab_proposals (
+    id BIGSERIAL PRIMARY KEY,
+    vocab_name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    surface TEXT NOT NULL,
+    target_term TEXT,
+    proposed_type TEXT,
+    reason TEXT,
+    evidence JSONB NOT NULL DEFAULT '{}',
+    hits INT NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    decided_at TIMESTAMPTZ,
+    actor TEXT,
+    UNIQUE (vocab_name, kind, surface, target_term)
+);
+CREATE INDEX IF NOT EXISTS idx_vocab_proposals_pending ON pro_vocab_proposals (vocab_name, status);
 CREATE TABLE IF NOT EXISTS pro_vocab_terms (
     id BIGSERIAL PRIMARY KEY,
     vocab_id BIGINT NOT NULL REFERENCES pro_vocabularies(id),
@@ -778,6 +810,7 @@ def migrate(conn: Connection, dim: int) -> None:
     conn.execute(
         "ALTER TABLE pro_vocabularies ADD COLUMN IF NOT EXISTS change_class TEXT NOT NULL DEFAULT 'initial'"
     )
+    conn.execute("ALTER TABLE pro_doc_metrics ADD COLUMN IF NOT EXISTS vocab_id BIGINT")
     conn.execute(
         "INSERT INTO pro_settings(key, value) VALUES ('vector_dim', %s) "
         "ON CONFLICT (key) DO NOTHING",
@@ -833,8 +866,8 @@ def truncate_all(conn: Connection) -> None:
         "pro_conf_calibration, pro_corroboration, pro_inferred, "
         "pro_negative_examples, pro_calibration_model, "
         "pro_sharepoint_sources, pro_daily_metrics, pro_vocab_terms, pro_vocab_predicates, "
-        "pro_vocabularies, pro_vocab_validations, pro_reference_triples, pro_reference_graphs "
-        "RESTART IDENTITY CASCADE"
+        "pro_vocabularies, pro_vocab_validations, pro_vocab_oov, pro_vocab_proposals, "
+        "pro_reference_triples, pro_reference_graphs RESTART IDENTITY CASCADE"
     )
     conn.commit()
     from . import analytics, vocab  # lazy: analytics imports db
@@ -847,7 +880,8 @@ def record_doc_metrics(conn, doc_id: str, kind: str, proposed: int, kept: int,
                        confs: list[float], anchors: list[bool], facts_final: int,
                        methods: list[str], verified_rate: float | None = None,
                        extraction_tier: str = "llm", tier1_score: float | None = None,
-                       escalated: bool = False, reprocess_reason: str | None = None) -> dict:
+                       escalated: bool = False, reprocess_reason: str | None = None,
+                       vocab_id: int | None = None) -> dict:
     gate_rate = kept / proposed if proposed else 0.0
     mean_conf = sum(confs) / len(confs) if confs else 0.0
     anchor = sum(anchors) / len(anchors) if anchors else 0.0
@@ -855,11 +889,11 @@ def record_doc_metrics(conn, doc_id: str, kind: str, proposed: int, kept: int,
         "INSERT INTO pro_doc_metrics "
         "(doc_id, kind, proposed, kept, gate_rate, mean_conf, anchor_strength, "
         " verified_rate, facts_final, methods, extraction_tier, tier1_score, "
-        " escalated, reprocess_reason) "
-        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s) RETURNING id, at",
+        " escalated, reprocess_reason, vocab_id) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s) RETURNING id, at",
         (doc_id, kind, proposed, kept, gate_rate, mean_conf, anchor,
          verified_rate, facts_final, json.dumps(methods), extraction_tier,
-         tier1_score, escalated, reprocess_reason),
+         tier1_score, escalated, reprocess_reason, vocab_id),
     ).fetchone()
     return {
         "doc_id": doc_id, "kind": kind, "proposed": proposed, "kept": kept,

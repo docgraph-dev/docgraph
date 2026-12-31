@@ -630,6 +630,9 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
                     vocab_name=vname, vocab_mode=vmode, vocab_version=vver, ontology=ontology
                 )
             ti = tier_info.get(doc_id, {})
+            vvid = conn.execute(
+                "SELECT vocab_version FROM pro_documents WHERE id = %s", (doc_id,)
+            ).fetchone()[0]
             metrics = db.record_doc_metrics(
                 conn, doc_id, "ingest", proposed_per_doc.get(doc_id, 0), n,
                 confs, anchors, n, [ti.get("extraction_tier", "llm")],
@@ -638,6 +641,7 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
                 tier1_score=ti.get("tier1_score"),
                 escalated=ti.get("escalated", False),
                 reprocess_reason=ti.get("reprocess_reason"),
+                vocab_id=vvid,
             )
             secs = round(time.perf_counter() - t0, 3)
             db.record_stage_time(conn, doc_id, run_id, "write", secs)
@@ -746,17 +750,21 @@ def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emi
     vocab_id = None
     closed = False
     discarded = 0
+    oov_hits: dict[tuple, str] = {}
+    fuzzy_hits: list[tuple] = []
+    vocab_label = vocab_name
     if vocab_version or vocab_name:
         from . import vocab as vocab_mod
 
         if vocab_version:
             # explicit version binding (canary): staged versions allowed
             vrow = conn.execute(
-                "SELECT mode FROM pro_vocabularies WHERE id = %s", (vocab_version,)
+                "SELECT mode, name FROM pro_vocabularies WHERE id = %s", (vocab_version,)
             ).fetchone()
             if vrow:
                 vocab_id = vocab_version
                 closed = (vocab_mode or vrow[0]) == "closed"
+                vocab_label = vocab_label or vrow[1]
         else:
             v = vocab_mod.active_by_name(conn, vocab_name)
             if v:
@@ -808,19 +816,29 @@ def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emi
             if etype == "Concept":
                 etype = predicate_type(r.predicate, "subject", ontology)
             if vocab_id:
-                canonical, vtype, matched, _via = vocab_mod.link_term(
+                canonical, vtype, matched, via = vocab_mod.link_term(
                     conn, vocab_id, subj_raw)
                 if matched:
                     subj_raw, etype = canonical, vtype
-                elif closed:
-                    discarded += 1
-                    continue
-                ocan, _ot, omatched, _ = vocab_mod.link_term(conn, vocab_id, obj_raw)
+                    if via == "fuzzy":
+                        fuzzy_hits.append((r.subject, canonical))
+                else:
+                    if any(c.isalpha() for c in r.subject):
+                        oov_hits[(r.subject, "subject")] = r.evidence
+                    if closed:
+                        discarded += 1
+                        continue
+                ocan, _ot, omatched, ovia = vocab_mod.link_term(conn, vocab_id, obj_raw)
                 if omatched:
                     obj_raw = ocan
-                elif closed and any(c.isalpha() for c in obj_raw):
-                    discarded += 1
-                    continue
+                    if ovia == "fuzzy":
+                        fuzzy_hits.append((r.object, ocan))
+                else:
+                    if any(c.isalpha() for c in r.object):
+                        oov_hits[(r.object, "object")] = r.evidence
+                        if closed:
+                            discarded += 1
+                            continue
                 if closed and ontology and r.predicate not in ontology.predicates:
                     discarded += 1
                     continue
@@ -845,6 +863,9 @@ def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emi
                 evidence.coverage(subject, ev_tokens) >= 1.0
                 and evidence.coverage(object_, ev_tokens) >= 1.0
             )
+
+    if vocab_id and (oov_hits or fuzzy_hits):
+        vocab_mod.record_signals(conn, vocab_label, meta.doc_type, oov_hits, fuzzy_hits)
 
     if not rows:
         db.audit(conn, "ingest", {"doc_id": doc_id, "facts": 0,

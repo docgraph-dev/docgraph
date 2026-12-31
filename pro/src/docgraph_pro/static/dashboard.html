@@ -611,6 +611,20 @@
       <div class="empty" id="term-empty">Pick a vocabulary to browse its terms.</div>
     </div>
     <div class="tablewrap" style="margin-top:16px">
+      <div class="controls">
+        <span class="stage" style="font-weight:600">Self-correction proposals — OOV surfaces, fuzzy-link aliases, mislink flags</span>
+        <span class="pager">
+          <button id="vocab-mine" class="act run">Mine proposals</button>
+          <button id="vocab-apply" class="act ok">Apply approved</button>
+        </span>
+      </div>
+      <table>
+        <thead><tr><th>Kind</th><th>Surface</th><th>Target</th><th>Hits</th><th>Reason</th><th></th></tr></thead>
+        <tbody id="proposal-rows"></tbody>
+      </table>
+      <div class="empty" id="proposal-empty">No pending proposals — the vocabulary covers current ingestion.</div>
+    </div>
+    <div class="tablewrap" style="margin-top:16px">
       <table>
         <caption>Reference graphs — separate layer, versioned, append-only</caption>
         <thead><tr><th>Name</th><th>Version</th><th>Triples</th><th>Status</th>
@@ -2384,12 +2398,63 @@ async function pollVocab() {
     fillPick($("graph-pick"), graphs.filter((g) => g.status === "active").map((g) => g.name));
     browseTerms();
     browseTriples();
+    pollProposals();
   } catch (_) { /* best-effort */ }
 }
 $("vocab-pick").addEventListener("change", browseTerms);
 $("vocab-q").addEventListener("input", browseTerms);
 $("graph-pick").addEventListener("change", browseTriples);
 $("graph-q").addEventListener("input", browseTriples);
+
+async function pollProposals() {
+  try {
+    const r = await fetch("/vocabularies/proposals");
+    if (!r.ok) return;
+    const rows = await r.json();
+    const tb = $("proposal-rows");
+    tb.innerHTML = "";
+    $("proposal-empty").hidden = rows.length > 0;
+    for (const p of rows) {
+      const tr = document.createElement("tr");
+      tr.style.cursor = "default";
+      tr.innerHTML = "<td class='time'>" + esc(p.kind) + "</td>" +
+        "<td class='doc'>" + esc(p.surface) + "</td>" +
+        "<td class='time'>" + esc(p.target_term || "—") + "</td>" +
+        "<td class='time'>" + p.hits + "</td>" +
+        "<td class='stage'>" + esc(p.reason || "") + "</td>" +
+        "<td><button class='act ok' data-papprove='" + p.id + "'>approve</button> " +
+        "<button class='act bad' data-preject='" + p.id + "'>reject</button></td>";
+      tb.appendChild(tr);
+    }
+    tb.querySelectorAll("[data-papprove]").forEach((b) => b.addEventListener("click", async () => {
+      b.disabled = true;
+      await fetch("/vocabularies/proposals/" + b.dataset.papprove + "/approve", { method: "POST" });
+      pollProposals();
+    }));
+    tb.querySelectorAll("[data-preject]").forEach((b) => b.addEventListener("click", async () => {
+      b.disabled = true;
+      await fetch("/vocabularies/proposals/" + b.dataset.preject + "/reject", { method: "POST" });
+      pollProposals();
+    }));
+  } catch (_) { /* best-effort */ }
+}
+$("vocab-mine").addEventListener("click", async () => {
+  const name = $("vocab-pick").value;
+  await fetch("/vocabularies/mine", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(name ? { name } : {}),
+  });
+  pollProposals();
+});
+$("vocab-apply").addEventListener("click", async () => {
+  const name = $("vocab-pick").value;
+  if (!name) return;
+  const r = await fetch("/vocabularies/" + encodeURIComponent(name) + "/apply-proposals", { method: "POST" });
+  const j = await r.json();
+  alert(j.applied ? j.applied + " proposal(s) applied -> " + (j.status || "") + " v" + (j.version || "?")
+                  : (j.status || "nothing to apply"));
+  pollVocab();
+});
 
 // ---- folder upload (browser files + server path) ----
 let upFiles = [];

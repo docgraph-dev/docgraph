@@ -290,8 +290,6 @@ def load_vocabulary(conn, path, name: str | None = None, mode: str = "open",
     auto-activate when auto_additive (hybrid policy). activate=True/False
     overrides (human approval / forced staging). Superseded versions are never
     deleted — rollback reactivates them."""
-    from . import db
-
     p = Path(path)
     fmt = p.suffix.lower().lstrip(".")
     parser = _PARSERS.get(p.suffix.lower())
@@ -306,7 +304,12 @@ def load_vocabulary(conn, path, name: str | None = None, mode: str = "open",
             raise SystemExit(f"unsupported predicate format: {pp.suffix}")
         _pt, ppred = pparser(pp)
         preds += ppred
-    name = name or p.stem
+    return _load_parsed(conn, name or p.stem, terms, preds, fmt, mode, activate, auto_additive)
+
+
+def _load_parsed(conn, name, terms, preds, fmt, mode, activate, auto_additive) -> dict:
+    from . import db
+
     report = validate_load(conn, name, terms, preds)
     if report["errors"]:
         status = "rejected"
@@ -545,6 +548,272 @@ def canary_report(conn, vocab_id: int) -> dict:
             reason = "canary comparable to baseline"
     return {"vocab_id": vocab_id, "n_canary": len(docs), "canary": canary,
             "baseline": baseline, "verdict": verdict, "reason": reason}
+
+
+# ---- self-correcting loop: signals -> proposals -> approval -> new version ----
+
+def record_signals(conn, vocab_name: str, doc_type: str | None,
+                   oov_hits: dict, fuzzy_hits: list) -> None:
+    """Accumulate out-of-vocabulary surfaces and fuzzy-link evidence from one
+    document. Called by the write path; upserts keep it cheap at scale."""
+    if oov_hits:
+        conn.executemany(
+            "INSERT INTO pro_vocab_oov(vocab_name, surface, norm_surface, role, "
+            "doc_type, hits, sample_evidence) VALUES (%s,%s,%s,%s,%s,1,%s) "
+            "ON CONFLICT (vocab_name, norm_surface, role) DO UPDATE SET "
+            "hits = pro_vocab_oov.hits + 1, last_seen = now(), "
+            "doc_type = EXCLUDED.doc_type, sample_evidence = EXCLUDED.sample_evidence",
+            [(vocab_name, surface, norm_name(surface), role, doc_type, ev[:500])
+             for (surface, role), ev in oov_hits.items()],
+        )
+    for surface, target in fuzzy_hits:
+        conn.execute(
+            "INSERT INTO pro_vocab_proposals(vocab_name, kind, surface, target_term, "
+            "reason, hits) VALUES (%s,'new_alias',%s,%s,'fuzzy link during ingestion',1) "
+            "ON CONFLICT (vocab_name, kind, surface, target_term) DO UPDATE SET "
+            "hits = pro_vocab_proposals.hits + 1 "
+            "WHERE pro_vocab_proposals.status = 'pending'",
+            (vocab_name, surface, target),
+        )
+
+
+def mine_proposals(conn, vocab_name: str | None = None, min_count: int = 3) -> int:
+    """Turn accumulated OOV demand into reviewable proposals: surfaces similar
+    to an existing term become alias proposals, novel surfaces become new-term
+    proposals. Concentrated rejects on a linked term flag it for review."""
+    names = [vocab_name] if vocab_name else [
+        r[0] for r in conn.execute(
+            "SELECT DISTINCT vocab_name FROM pro_vocab_oov").fetchall()]
+    created = 0
+    for name in names:
+        active = active_by_name(conn, name)
+        if not active:
+            continue
+        cache = vocab_cache(conn, active["id"])
+        rows = conn.execute(
+            "SELECT surface, norm_surface, hits, sample_evidence, doc_type "
+            "FROM pro_vocab_oov WHERE vocab_name = %s AND hits >= %s",
+            (name, min_count),
+        ).fetchall()
+        for surface, norm, hits, ev, dtype in rows:
+            exists = conn.execute(
+                "SELECT 1 FROM pro_vocab_proposals WHERE vocab_name = %s "
+                "AND surface = %s AND status IN ('pending', 'approved', 'applied')",
+                (name, surface),
+            ).fetchone()
+            if exists or norm in cache["terms"] or norm in cache["aliases"]:
+                continue
+            best, best_sim = None, 0.0
+            for tnorm, row in cache["terms"].items():
+                sim = _similarity(norm, tnorm)
+                if sim > best_sim:
+                    best, best_sim = row["term"], sim
+            if best and best_sim >= 0.75:
+                kind, target, ptype = "new_alias", best, None
+                reason = f"OOV surface resembles '{best}' (similarity {best_sim:.2f})"
+            else:
+                kind, target, ptype = "new_term", None, "Concept"
+                reason = f"novel surface seen {hits}x (doc_type {dtype or 'unknown'})"
+            conn.execute(
+                "INSERT INTO pro_vocab_proposals(vocab_name, kind, surface, target_term, "
+                "proposed_type, reason, evidence, hits) VALUES (%s,%s,%s,%s,%s,%s,%s::jsonb,%s) "
+                "ON CONFLICT (vocab_name, kind, surface, target_term) DO NOTHING",
+                (name, kind, surface, target, ptype, reason,
+                 json.dumps({"sample_evidence": (ev or "")[:300], "doc_type": dtype}), hits),
+            )
+            created += 1
+        # mislink detection: terms whose linked facts are predominantly rejected
+        bad = conn.execute(
+            "SELECT f.subject, count(*) AS n, "
+            "count(*) FILTER (WHERE r.action = 'rejected') AS rej "
+            "FROM pro_facts f JOIN pro_reviews r ON r.fact_id = f.id "
+            "JOIN pro_documents d ON d.id = f.doc_id "
+            "WHERE d.vocab_version = %s GROUP BY f.subject "
+            "HAVING count(*) FILTER (WHERE r.action = 'rejected') >= 3 "
+            "AND count(*) FILTER (WHERE r.action = 'rejected')::float / count(*) >= 0.5",
+            (active["id"],),
+        ).fetchall()
+        for subject, n, rej in bad:
+            conn.execute(
+                "INSERT INTO pro_vocab_proposals(vocab_name, kind, surface, target_term, "
+                "reason, evidence, hits) VALUES (%s,'review_term',%s,%s,"
+                "'linked facts predominantly rejected — possible mislink or bad alias',%s::jsonb,%s) "
+                "ON CONFLICT (vocab_name, kind, surface, target_term) DO NOTHING",
+                (name, subject, subject, json.dumps({"facts": n, "rejected": rej}), rej),
+            )
+            created += 1
+    conn.commit()
+    return created
+
+
+def _similarity(a: str, b: str) -> float:
+    """Trigram-style overlap coefficient (no DB round-trip; cache-friendly)."""
+    ta = {a[i:i + 3] for i in range(len(a) - 2)}
+    tb = {b[i:i + 3] for i in range(len(b) - 2)}
+    if not ta or not tb:
+        return 0.0
+    return len(ta & tb) / min(len(ta), len(tb))
+
+
+def list_proposals(conn, vocab_name: str | None = None, status: str = "pending") -> list[dict]:
+    sql = ("SELECT id, vocab_name, kind, surface, target_term, proposed_type, reason, "
+           "evidence, hits, status, created_at FROM pro_vocab_proposals ")
+    cond, params = [], []
+    if vocab_name:
+        cond.append("vocab_name = %s")
+        params.append(vocab_name)
+    if status:
+        cond.append("status = %s")
+        params.append(status)
+    if cond:
+        sql += "WHERE " + " AND ".join(cond) + " "
+    sql += "ORDER BY hits DESC, id"
+    return [{"id": i, "vocab_name": vn, "kind": k, "surface": s, "target_term": tt,
+             "proposed_type": pt, "reason": r, "evidence": e, "hits": h, "status": st,
+             "created_at": at.isoformat()}
+            for i, vn, k, s, tt, pt, r, e, h, st, at in conn.execute(sql, tuple(params)).fetchall()]
+
+
+def decide_proposal(conn, proposal_id: int, approve: bool, actor: str = "ontologist") -> dict:
+    from . import db
+
+    status = "approved" if approve else "rejected"
+    row = conn.execute(
+        "UPDATE pro_vocab_proposals SET status = %s, decided_at = now(), actor = %s "
+        "WHERE id = %s AND status = 'pending' RETURNING id",
+        (status, actor, proposal_id),
+    ).fetchone()
+    if not row:
+        raise SystemExit(f"no pending proposal {proposal_id}")
+    db.audit(conn, "vocab_proposal_" + status, {"proposal_id": proposal_id}, actor)
+    conn.commit()
+    return {"proposal_id": proposal_id, "status": status}
+
+
+def apply_proposals(conn, vocab_name: str, actor: str = "ontologist",
+                    auto_additive: bool = True) -> dict:
+    """Build a new vocabulary version from the active one plus approved
+    proposals (new terms/aliases). Additive by construction -> auto-activates
+    under the hybrid policy; review_term proposals are left for humans."""
+    active = active_by_name(conn, vocab_name)
+    if not active:
+        raise SystemExit(f"no active vocabulary '{vocab_name}'")
+    approved = conn.execute(
+        "SELECT id, kind, surface, target_term, proposed_type FROM pro_vocab_proposals "
+        "WHERE vocab_name = %s AND status = 'approved' AND kind IN ('new_term', 'new_alias')",
+        (vocab_name,),
+    ).fetchall()
+    if not approved:
+        return {"name": vocab_name, "applied": 0, "status": "no approved proposals"}
+    terms = {}
+    for term, norm, aliases, ty, broader in _fetch_version_terms(conn, active["id"]):
+        terms[norm] = {"term": term, "norm_term": norm, "aliases": list(aliases or []),
+                       "type": ty, "broader": broader, "definition": None, "source_uri": None}
+    applied_ids = []
+    for pid, kind, surface, target, ptype in approved:
+        if kind == "new_alias" and target:
+            trow = next((t for t in terms.values() if t["term"] == target), None)
+            if trow and surface not in trow["aliases"]:
+                trow["aliases"].append(surface)
+                applied_ids.append(pid)
+        elif kind == "new_term":
+            norm = norm_name(surface)
+            if norm not in terms:
+                terms[norm] = {"term": surface, "norm_term": norm, "aliases": [],
+                               "type": ptype or "Concept", "broader": None,
+                               "definition": None, "source_uri": None}
+                applied_ids.append(pid)
+    preds = [{"name": r[0], "aliases": list(r[1] or []), "subject_type": r[2],
+              "object_type": r[3], "transitive": r[4], "symmetric": r[5], "inverse": r[6]}
+             for r in _fetch_version_preds(conn, active["id"])]
+    result = _load_parsed(conn, vocab_name, list(terms.values()), preds, "proposals",
+                          active["mode"], None, auto_additive)
+    if applied_ids:
+        conn.execute(
+            "UPDATE pro_vocab_proposals SET status = 'applied', decided_at = now() "
+            "WHERE id = ANY(%s)", (applied_ids,))
+        conn.commit()
+    result["applied"] = len(applied_ids)
+    return result
+
+
+def relink_facts(conn, vocab_id: int, limit: int = 5000) -> int:
+    """Cheap append-only correction pass: facts whose subject/object matches a
+    changed surface get corrected copies (supersedes pointer, new canonical
+    form, vector copied) — no LLM cost. Old rows stay for time travel."""
+    from . import db
+
+    diff = version_diff(conn, vocab_id)
+    surfaces = set(diff["terms_removed"]) | set(diff["terms_changed"])
+    if not surfaces:
+        return 0
+    new_terms = {r[1]: r for r in _fetch_version_terms(conn, vocab_id)}
+    new_aliases = {}
+    for r in new_terms.values():
+        for a in r[2] or []:
+            new_aliases.setdefault(norm_name(a), r)
+    rows = conn.execute(
+        "SELECT id, doc_id, subject, predicate, object, evidence, valid_from, valid_to, "
+        "confidence, evidence_offset, section FROM pro_facts "
+        "WHERE (subject = ANY(%s) OR object = ANY(%s)) AND status <> 'rejected' "
+        "AND supersedes IS NULL ORDER BY id LIMIT %s",
+        (sorted(surfaces), sorted(surfaces), limit),
+    ).fetchall()
+    corrected = 0
+    for fid, did, s, p, o, ev, vf, vt, conf, off, sec in rows:
+        ns = new_terms.get(norm_name(s)) or new_aliases.get(norm_name(s))
+        no = new_terms.get(norm_name(o)) or new_aliases.get(norm_name(o))
+        new_s = ns[0] if ns else s
+        new_o = no[0] if no else o
+        if new_s == s and new_o == o:
+            continue
+        new_id = conn.execute(
+            "INSERT INTO pro_facts(doc_id, subject, predicate, object, evidence, "
+            "valid_from, valid_to, status, supersedes, confidence, evidence_offset, section) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,'accepted',%s,%s,%s,%s) RETURNING id",
+            (did, new_s, p, new_o, ev, vf, vt, fid, conf, off, sec),
+        ).fetchone()[0]
+        conn.execute(
+            "INSERT INTO pro_fact_vectors(fact_id, vec) SELECT %s, vec FROM pro_fact_vectors "
+            "WHERE fact_id = %s ON CONFLICT (fact_id) DO NOTHING", (new_id, fid))
+        corrected += 1
+    db.audit(conn, "vocab_relink", {"vocab_id": vocab_id, "corrected": corrected}, "vocab")
+    conn.commit()
+    return corrected
+
+
+def orchestrate_reingest(conn, settings, vocab_id: int, budget_tokens: int | None = None,
+                         actor: str = "ontologist", force_reextract: bool = False) -> dict:
+    """Apply a vocabulary change to existing documents: pure linking changes use
+    the cheap relink pass; predicate/schema changes (or force_reextract) queue a
+    budgeted re-ingestion using measured tokens/doc. Over budget -> staged for
+    approval, never silently spent."""
+    from . import db, queue
+
+    impact = impact_analysis(conn, vocab_id, budget_tokens=budget_tokens)
+    schema_change = bool(impact["diff"]["preds_added"] or impact["diff"]["preds_removed"]
+                         or impact["diff"]["preds_changed"])
+    if not schema_change and not force_reextract:
+        relinked = relink_facts(conn, vocab_id)
+        return {**impact, "mode": "relink", "relinked": relinked, "queued": 0}
+    if not impact["budget_ok"]:
+        return {**impact, "mode": "staged", "relinked": 0, "queued": 0,
+                "reason": "estimated tokens exceed budget — approve with a larger budget"}
+    row = conn.execute("SELECT name FROM pro_vocabularies WHERE id = %s", (vocab_id,)).fetchone()
+    paths = [r[0] for r in conn.execute(
+        "SELECT DISTINCT q.path FROM pro_queue q JOIN pro_facts f ON f.doc_id = q.doc_id "
+        "WHERE f.subject = ANY(%s) OR f.object = ANY(%s)",
+        (sorted(set(impact["diff"]["terms_removed"]) | set(impact["diff"]["terms_changed"])),) * 2,
+    ).fetchall()]
+    queued = 0
+    if paths:
+        r = queue.enqueue(paths, settings, force=True, label=f"vocab-reingest:{row[0]}",
+                          vocab_name=row[0], vocab_version=vocab_id)
+        queued = r["enqueued"]
+    db.audit(conn, "vocab_reingest", {"vocab_id": vocab_id, "queued": queued,
+                                      "estimated_tokens": impact["estimated_tokens"]}, actor)
+    conn.commit()
+    return {**impact, "mode": "reextract", "relinked": 0, "queued": queued}
 
 
 def active_vocabularies(conn) -> list[dict]:

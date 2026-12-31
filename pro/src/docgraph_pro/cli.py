@@ -1342,6 +1342,93 @@ def vocab_list(ctx: typer.Context, as_json: bool = typer.Option(False, "--json")
     print(f"{len(rows)} vocabulary version(s)")
 
 
+@app.command(name="vocab-proposals")
+def vocab_proposals(ctx: typer.Context, name: Optional[str] = typer.Option(None, "--name"),
+                    mine: bool = typer.Option(False, "--mine", help="Mine OOV/mislink signals first"),
+                    all_status: bool = typer.Option(False, "--all", help="Include decided proposals"),
+                    as_json: bool = typer.Option(False, "--json")):
+    """Self-correction proposals: out-of-vocabulary surfaces, fuzzy-link aliases,
+    and terms with concentrated rejects — for ontologist review."""
+    from . import db, vocab
+
+    with db.connection(_settings(ctx)) as conn:
+        if mine:
+            n = vocab.mine_proposals(conn, vocab_name=name)
+            print(f"[dim]mined {n} new proposal(s)[/]")
+        rows = vocab.list_proposals(conn, vocab_name=name, status="" if all_status else "pending")
+    if as_json:
+        print(jsonlib.dumps(rows, indent=2))
+        return
+    for p in rows:
+        target = f" -> {p['target_term']}" if p["target_term"] else ""
+        print(f"#{p['id']} [{p['kind']}] {p['surface']}{target}  ({p['hits']} hits, {p['status']})")
+        print(f"[dim]   {p['reason']}[/]")
+    print(f"{len(rows)} proposal(s)")
+
+
+@app.command(name="vocab-proposal-approve")
+def vocab_proposal_approve(ctx: typer.Context, proposal_id: int):
+    """Approve a vocabulary proposal (applied via vocab-apply)."""
+    from . import db, vocab
+
+    with db.connection(_settings(ctx)) as conn:
+        r = vocab.decide_proposal(conn, proposal_id, True)
+    print(f"proposal {r['proposal_id']} approved")
+
+
+@app.command(name="vocab-proposal-reject")
+def vocab_proposal_reject(ctx: typer.Context, proposal_id: int):
+    """Reject a vocabulary proposal."""
+    from . import db, vocab
+
+    with db.connection(_settings(ctx)) as conn:
+        r = vocab.decide_proposal(conn, proposal_id, False)
+    print(f"proposal {r['proposal_id']} rejected")
+
+
+@app.command(name="vocab-apply")
+def vocab_apply(ctx: typer.Context, name: str):
+    """Build a new vocabulary version from approved proposals (additive ->
+    auto-activates under the hybrid policy)."""
+    from . import db, vocab
+
+    settings = _settings(ctx)
+    with db.connection(settings) as conn:
+        r = vocab.apply_proposals(conn, name, auto_additive=settings.vocab_auto_additive)
+    print(f"{r['name']}: {r.get('applied', 0)} proposal(s) applied -> "
+          f"{r.get('status', 'n/a')} v{r.get('version', '?')}")
+
+
+@app.command(name="vocab-relink")
+def vocab_relink(ctx: typer.Context, vocab_id: int,
+                 limit: int = typer.Option(5000, "--limit")):
+    """Cheap append-only correction pass: re-link existing facts to a version's
+    preferred terms (no LLM cost; old rows stay for time travel)."""
+    from . import db, vocab
+
+    with db.connection(_settings(ctx)) as conn:
+        n = vocab.relink_facts(conn, vocab_id, limit=limit)
+    print(f"{n} fact(s) corrected (append-only)")
+
+
+@app.command(name="vocab-reingest")
+def vocab_reingest(ctx: typer.Context, vocab_id: int,
+                   budget: Optional[int] = typer.Option(None, "--budget", help="Token budget gate"),
+                   force: bool = typer.Option(False, "--force-reextract", help="Re-extract even for linking-only changes")):
+    """Orchestrated application of a vocabulary change: relink for linking-only
+    changes, budgeted re-ingestion for schema changes. Over budget -> staged."""
+    from . import db, vocab
+
+    with db.connection(_settings(ctx)) as conn:
+        r = vocab.orchestrate_reingest(conn, _settings(ctx), vocab_id,
+                                       budget_tokens=budget, force_reextract=force)
+    print(f"mode={r['mode']} affected={r['affected_docs']} "
+          f"estimated={r['estimated_tokens']:,} tokens "
+          f"relinked={r['relinked']} queued={r['queued']}")
+    if r["mode"] == "staged":
+        print(f"[yellow]{r['reason']}[/]")
+
+
 @app.command(name="vocab-terms")
 def vocab_terms(ctx: typer.Context, name: str, q: str = typer.Argument(""),
                 limit: int = typer.Option(50, "--limit"),

@@ -557,6 +557,56 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         with conn() as c:
             return vocab.canary_report(c, vocab_id)
 
+    @app.post("/vocabularies/mine")
+    def vocab_mine(body: dict | None = None):
+        from . import vocab
+
+        body = body or {}
+        with conn() as c:
+            n = vocab.mine_proposals(c, vocab_name=body.get("name"),
+                                     min_count=int(body.get("min_count", 3)))
+        return {"proposals_created": n}
+
+    @app.get("/vocabularies/proposals")
+    def vocab_proposals(name: str = "", status: str = "pending"):
+        from . import vocab
+
+        with conn() as c:
+            return vocab.list_proposals(c, vocab_name=name or None, status=status)
+
+    @app.post("/vocabularies/proposals/{proposal_id}/approve")
+    def vocab_proposal_approve(proposal_id: int):
+        from . import vocab
+
+        with conn() as c:
+            return vocab.decide_proposal(c, proposal_id, True, actor="dashboard")
+
+    @app.post("/vocabularies/proposals/{proposal_id}/reject")
+    def vocab_proposal_reject(proposal_id: int):
+        from . import vocab
+
+        with conn() as c:
+            return vocab.decide_proposal(c, proposal_id, False, actor="dashboard")
+
+    @app.post("/vocabularies/{name}/apply-proposals")
+    def vocab_apply(name: str):
+        from . import vocab
+
+        with conn() as c:
+            return vocab.apply_proposals(c, name, actor="dashboard",
+                                         auto_additive=app.state.settings.vocab_auto_additive)
+
+    @app.post("/vocabularies/{vocab_id}/reingest")
+    def vocab_reingest(vocab_id: int, body: dict | None = None):
+        from . import vocab
+
+        body = body or {}
+        with conn() as c:
+            return vocab.orchestrate_reingest(
+                c, app.state.settings, vocab_id,
+                budget_tokens=body.get("budget"), actor="dashboard",
+                force_reextract=bool(body.get("force_reextract", False)))
+
     @app.get("/vocabularies/{name}/terms")
     def vocab_terms(name: str, q: str = "", limit: int = 50, offset: int = 0):
         from . import vocab
