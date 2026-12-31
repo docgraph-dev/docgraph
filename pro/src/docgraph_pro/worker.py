@@ -158,6 +158,12 @@ def _run_batch(conn, items, settings, emb, llm, predicates, worker_id, log, note
     if any(r.status == "ingested" and r.facts for r in reports):
         conn.execute("ANALYZE pro_facts, pro_fact_vectors")
     conn.commit()
+    try:
+        from . import daily
+
+        daily.refresh_day(conn)
+    except Exception:
+        conn.rollback()  # rollup must never break the worker loop
     log(
         f"[{worker_id}] batch {len(items)}: {len(done_q)} done, {len(fail_q)} failed/retry "
         f"({len(pending)} extracted)"

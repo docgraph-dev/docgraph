@@ -72,6 +72,8 @@ services:
       DOCGRAPH_PRO_DSN: postgresql://docgraph:docgraph@db:5432/docgraph
       DOCGRAPH_PRO_EMBED_PROVIDER: local
       DOCGRAPH_PRO_UPLOAD_DIR: /data/uploads
+      # Dashboard password (set in pro/.env, gitignored); unset = open dashboard
+      DOCGRAPH_PRO_DASHBOARD_PASSWORD: ${DOCGRAPH_PRO_DASHBOARD_PASSWORD:-}
       # SharePoint app-only credentials (Azure AD app registration); unset = disabled
       DOCGRAPH_SP_TENANT_ID: ${DOCGRAPH_SP_TENANT_ID:-}
       DOCGRAPH_SP_CLIENT_ID: ${DOCGRAPH_SP_CLIENT_ID:-}

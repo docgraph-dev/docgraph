@@ -5,12 +5,15 @@ ingestions from any process (CLI, API, jobs) stream to every connected browser.
 """
 
 import asyncio
+import hashlib
+import hmac
 import json
+import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel
 from sse_starlette.sse import EventSourceResponse
 from starlette.concurrency import run_in_threadpool
@@ -20,6 +23,72 @@ from .config import Settings
 from .embeddings import get_embedder
 from .events import EventEmitter
 from .pipeline import ingest_paths
+
+SESSION_COOKIE = "dg_session"
+_SESSION_OPEN = ("/login", "/health", "/session")
+
+
+def _session_token(secret: str) -> str:
+    return hmac.new(secret.encode(), b"docgraph-session", hashlib.sha256).hexdigest()
+
+
+def _login_html(error: str = "") -> str:
+    err = f'<p class="err">{error}</p>' if error else ""
+    return """<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DocGraph Pro · Sign in</title>
+<style>
+  body { font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         background: #f1f5f9; display: grid; place-items: center; min-height: 100vh; margin: 0; }
+  .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 28px;
+          width: min(360px, 90vw); box-shadow: 0 4px 16px rgba(15,23,42,.08); }
+  .mark { width: 34px; height: 34px; border-radius: 8px; color: #fff; font-weight: 700;
+          background: linear-gradient(135deg, #3b82f6, #1e40af); display: grid;
+          place-items: center; margin-bottom: 14px; }
+  h1 { font-size: 16px; margin: 0 0 4px; } p { color: #475569; font-size: 12px; margin: 0 0 18px; }
+  input { width: 100%; padding: 9px 11px; border: 1px solid #e2e8f0; border-radius: 7px;
+          font: inherit; box-sizing: border-box; }
+  button { margin-top: 12px; width: 100%; background: #1d4ed8; color: #fff; border: none;
+           border-radius: 7px; padding: 9px; font: inherit; font-weight: 600; cursor: pointer; }
+  button:hover { background: #1e40af; } .err { color: #be123c; margin: 10px 0 0; }
+</style></head>
+<body><form class="card" method="post" action="/login">
+  <div class="mark">D</div><h1>DocGraph Pro</h1>
+  <p>Enter the dashboard password to continue.</p>
+  <input type="password" name="password" placeholder="Password" autofocus required>
+  <button>Sign in</button>__ERROR__
+</form></body></html>""".replace("__ERROR__", err)
+
+
+class AuthMiddleware:
+    """Password gate for the dashboard/API when DOCGRAPH_PRO_DASHBOARD_PASSWORD
+    is set. Pure ASGI (no response wrapping) so the SSE stream stays unbuffered.
+    Empty password = open, keeping dev/test setups unchanged."""
+
+    def __init__(self, app, settings: Settings):
+        self.app = app
+        self.settings = settings
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or not self.settings.dashboard_password:
+            await self.app(scope, receive, send)
+            return
+        path = scope["path"]
+        if path in _SESSION_OPEN:
+            await self.app(scope, receive, send)
+            return
+        req = Request(scope)
+        token = req.cookies.get(SESSION_COOKIE)
+        secret = getattr(scope["app"].state, "session_secret", "")
+        if token and secret and hmac.compare_digest(token, _session_token(secret)):
+            await self.app(scope, receive, send)
+            return
+        if path == "/dashboard" or "text/html" in req.headers.get("accept", ""):
+            resp = RedirectResponse("/login")
+        else:
+            resp = JSONResponse({"detail": "authentication required"}, status_code=401)
+        await resp(scope, receive, send)
 
 
 class CorrectBody(BaseModel):
@@ -60,10 +129,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             dim = db.stored_dim(conn)
             if dim is None:
                 raise RuntimeError("Store not migrated. Run: docgraph pro migrate")
+            if settings.dashboard_password:
+                row = conn.execute(
+                    "SELECT value FROM pro_settings WHERE key = 'session_secret'"
+                ).fetchone()
+                if not row:
+                    conn.execute(
+                        "INSERT INTO pro_settings(key, value) VALUES ('session_secret', %s) "
+                        "ON CONFLICT (key) DO NOTHING", (secrets.token_hex(32),)
+                    )
+                    conn.commit()
+                    row = conn.execute(
+                        "SELECT value FROM pro_settings WHERE key = 'session_secret'"
+                    ).fetchone()
+                app.state.session_secret = row[0]
         yield
         db.close_pools()
 
     app = FastAPI(title="DocGraph Pro", version="0.1.0", lifespan=lifespan)
+    app.add_middleware(AuthMiddleware, settings=settings)
 
     def conn():
         return db.connection(app.state.settings)
@@ -73,6 +157,50 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         with conn() as c:
             c.execute("SELECT 1")
         return {"status": "ok"}
+
+    @app.get("/login", response_class=HTMLResponse)
+    def login_page():
+        if not settings.dashboard_password:
+            return RedirectResponse("/dashboard")
+        return _login_html()
+
+    @app.post("/login")
+    async def login(request: Request):
+        is_json = request.headers.get("content-type", "").startswith("application/json")
+        if is_json:
+            password = (await request.json()).get("password", "")
+        else:
+            password = (await request.form()).get("password", "")
+        if not settings.dashboard_password or not hmac.compare_digest(
+            password, settings.dashboard_password
+        ):
+            if is_json:
+                return JSONResponse({"detail": "wrong password"}, status_code=401)
+            return HTMLResponse(_login_html("Wrong password — try again."), status_code=401)
+        if is_json:
+            resp = JSONResponse({"status": "ok"})
+        else:
+            resp = RedirectResponse("/dashboard", status_code=303)
+        resp.set_cookie(
+            SESSION_COOKIE, _session_token(app.state.session_secret),
+            httponly=True, samesite="lax", max_age=7 * 24 * 3600, path="/",
+        )
+        return resp
+
+    @app.post("/logout")
+    def logout():
+        resp = JSONResponse({"status": "ok"})
+        resp.delete_cookie(SESSION_COOKIE, path="/")
+        return resp
+
+    @app.get("/session")
+    def session_status(request: Request):
+        if not settings.dashboard_password:
+            return {"auth_enabled": False, "authenticated": True}
+        token = request.cookies.get(SESSION_COOKIE)
+        secret = getattr(app.state, "session_secret", "")
+        ok = bool(token and secret) and hmac.compare_digest(token, _session_token(secret))
+        return {"auth_enabled": True, "authenticated": ok}
 
     @app.get("/search")
     def do_search(
@@ -376,6 +504,52 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def metrics_stages(minutes: int = 60):
         with conn() as c:
             return db.stage_percentiles(c, minutes)
+
+    @app.get("/metrics/daily")
+    def metrics_daily(days: int = 30):
+        from . import daily
+
+        with conn() as c:
+            rows = daily.daily_series(c, days)
+            stamp = c.execute("SELECT now()").fetchone()[0]
+        return {"days": rows, "generated_at": stamp.isoformat()}
+
+    @app.get("/metrics/daily/export")
+    def metrics_daily_export(days: int = 30, format: str = "csv"):
+        from . import daily
+
+        with conn() as c:
+            rows = daily.daily_series(c, days)
+        if format == "json":
+            return Response(
+                json.dumps(rows, indent=2), media_type="application/json",
+                headers={"Content-Disposition": "attachment; filename=docgraph-daily.json"},
+            )
+        return Response(
+            daily.export_csv(rows), media_type="text/csv",
+            headers={"Content-Disposition": "attachment; filename=docgraph-daily.csv"},
+        )
+
+    @app.get("/metrics/coverage")
+    def metrics_coverage():
+        """Learning & graph totals not tied to a single day — completes the
+        metrics surface so nothing is CLI-only."""
+        with conn() as c:
+            fb = dict(c.execute(
+                "SELECT verdict, count(*) FROM pro_feedback GROUP BY verdict"
+            ).fetchall())
+            corr = c.execute("SELECT count(*) FROM pro_corroboration").fetchone()[0]
+            inf = c.execute("SELECT count(*) FROM pro_inferred").fetchone()[0]
+            n, acc = c.execute(
+                "SELECT coalesce(sum(n), 0), coalesce(sum(n * accept_rate), 0) "
+                "FROM pro_conf_calibration"
+            ).fetchone()
+            top = analytics.pagerank(c, top=3)
+        return {
+            "feedback": fb, "corroboration_links": corr, "inferred_edges": inf,
+            "calibration": {"n": int(n), "accept_rate": round(acc / n, 4) if n else None},
+            "pagerank_top": top,
+        }
 
     @app.get("/contradictions")
     def contradictions(open_only: bool = True, limit: int = 100):

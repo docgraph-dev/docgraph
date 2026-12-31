@@ -1,0 +1,146 @@
+"""Daily metrics rollups for the Reports dashboard.
+
+pro_daily_metrics holds one row per day, recomputed from the raw operational
+tables (done/failed/skipped events, document metrics, token usage, stage times).
+Today's row is refreshed after each worker batch / ingest run and lazily on
+read when older than 60 s; past days are finalized once, on the first read
+after the day ends. Reads are a single indexed range scan.
+"""
+
+import csv
+import io
+import json
+from datetime import timedelta
+
+_COLUMNS = (
+    "day, docs_done, docs_failed, docs_skipped, facts, runs, avg_run_seconds, "
+    "tokens_prompt, tokens_completion, tokens_total, llm_calls, tokens_by_step, "
+    "tier_mix, escalated, gate_rate, mean_conf, verified_rate, stage_p50, stage_p95, "
+    "updated_at"
+)
+
+
+def _avg(vals):
+    vals = [v for v in vals if v is not None]
+    return round(sum(vals) / len(vals), 4) if vals else None
+
+
+def refresh_day(conn, day=None) -> dict:
+    """Recompute one day's rollup from the raw tables and upsert it."""
+    if day is None:
+        day = conn.execute("SELECT current_date").fetchone()[0]
+    # done/failed events cover both ingestion paths (direct CLI and queue
+    # workers); distinct docs per day, parse failures before doc_id use path
+    done = conn.execute(
+        "SELECT count(DISTINCT coalesce(doc_id, path)) FROM pro_events "
+        "WHERE stage = 'done' AND at::date = %s", (day,)
+    ).fetchone()[0]
+    failed = conn.execute(
+        "SELECT count(DISTINCT coalesce(doc_id, path)) FROM pro_events "
+        "WHERE stage = 'failed' AND at::date = %s", (day,)
+    ).fetchone()[0]
+    skipped = conn.execute(
+        "SELECT count(*) FROM pro_events WHERE stage = 'skipped' AND at::date = %s", (day,)
+    ).fetchone()[0]
+    runs, avg_secs = conn.execute(
+        "SELECT count(*), avg((detail->>'seconds')::real) FROM pro_events "
+        "WHERE stage = 'run_end' AND at::date = %s", (day,),
+    ).fetchone()
+    mrows = conn.execute(
+        "SELECT facts_final, gate_rate, mean_conf, verified_rate, extraction_tier, escalated "
+        "FROM pro_doc_metrics WHERE kind = 'ingest' AND at::date = %s", (day,),
+    ).fetchall()
+    tier_mix: dict[str, int] = {}
+    for r in mrows:
+        tier_mix[r[4]] = tier_mix.get(r[4], 0) + 1
+    urows = conn.execute(
+        "SELECT step, sum(prompt_tokens), sum(completion_tokens), sum(total_tokens), sum(calls) "
+        "FROM pro_doc_usage WHERE at::date = %s GROUP BY step", (day,),
+    ).fetchall()
+    srows = conn.execute(
+        "SELECT stage, percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds), "
+        "percentile_cont(0.95) WITHIN GROUP (ORDER BY seconds) "
+        "FROM pro_stage_times WHERE at::date = %s GROUP BY stage", (day,),
+    ).fetchall()
+    vals = (
+        day, done, failed, skipped,
+        sum(r[0] for r in mrows), runs, round(avg_secs, 3) if avg_secs is not None else None,
+        sum(int(r[1]) for r in urows), sum(int(r[2]) for r in urows),
+        sum(int(r[3]) for r in urows), sum(int(r[4]) for r in urows),
+        json.dumps({r[0]: int(r[3]) for r in urows}), json.dumps(tier_mix),
+        sum(1 for r in mrows if r[5]),
+        _avg([r[1] for r in mrows]), _avg([r[2] for r in mrows]), _avg([r[3] for r in mrows]),
+        json.dumps({r[0]: round(r[1], 3) for r in srows}),
+        json.dumps({r[0]: round(r[2], 3) for r in srows}),
+    )
+    updates = ", ".join(
+        f"{c.strip()}=EXCLUDED.{c.strip()}" for c in _COLUMNS.split(",")[1:]
+    )
+    conn.execute(
+        f"INSERT INTO pro_daily_metrics({_COLUMNS}) "
+        f"VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s::jsonb,%s,%s,%s,%s,"
+        f"%s::jsonb,%s::jsonb,now()) "
+        f"ON CONFLICT (day) DO UPDATE SET {updates}",
+        vals,
+    )
+    conn.commit()
+    return _row_to_dict(conn.execute(
+        f"SELECT {_COLUMNS} FROM pro_daily_metrics WHERE day = %s", (day,)
+    ).fetchone())
+
+
+def _row_to_dict(r) -> dict:
+    (day, done, failed, skipped, facts, runs, avg_secs, tp, tc, tt, calls,
+     by_step, tier_mix, escalated, gate, conf, ver, p50, p95, upd) = r
+    return {
+        "day": day.isoformat(), "docs_done": done, "docs_failed": failed,
+        "docs_skipped": skipped, "facts": facts, "runs": runs,
+        "avg_run_seconds": avg_secs, "tokens_prompt": int(tp), "tokens_completion": int(tc),
+        "tokens_total": int(tt), "llm_calls": int(calls), "tokens_by_step": by_step or {},
+        "tier_mix": tier_mix or {}, "escalated": escalated,
+        "gate_rate": gate, "mean_conf": conf, "verified_rate": ver,
+        "stage_p50": p50 or {}, "stage_p95": p95 or {}, "updated_at": upd.isoformat(),
+    }
+
+
+def daily_series(conn, days: int = 30) -> list[dict]:
+    """Ascending daily rows for the last `days` days, refreshing stale rows."""
+    days = max(1, min(days, 366))
+    today = conn.execute("SELECT current_date").fetchone()[0]
+    start = today - timedelta(days=days - 1)
+    have = {d: u for d, u in conn.execute(
+        "SELECT day, updated_at FROM pro_daily_metrics WHERE day >= %s", (start,)
+    ).fetchall()}
+    now = conn.execute("SELECT now()").fetchone()[0]
+    for i in range(days):
+        day = start + timedelta(days=i)
+        upd = have.get(day)
+        if day == today:
+            stale = upd is None or (now - upd).total_seconds() > 60
+        else:
+            # a past day is finalized once: recompute only if it was last
+            # updated while still in progress (or never written)
+            stale = upd is None or upd.date() <= day
+        if stale:
+            refresh_day(conn, day)
+    return [_row_to_dict(r) for r in conn.execute(
+        f"SELECT {_COLUMNS} FROM pro_daily_metrics WHERE day >= %s ORDER BY day", (start,)
+    ).fetchall()]
+
+
+def export_csv(rows: list[dict]) -> str:
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow([
+        "day", "docs_done", "docs_failed", "docs_skipped", "facts", "runs",
+        "avg_run_seconds", "tokens_prompt", "tokens_completion", "tokens_total",
+        "llm_calls", "gate_rate", "mean_conf", "verified_rate", "escalated",
+    ])
+    for r in rows:
+        w.writerow([
+            r["day"], r["docs_done"], r["docs_failed"], r["docs_skipped"], r["facts"],
+            r["runs"], r["avg_run_seconds"], r["tokens_prompt"], r["tokens_completion"],
+            r["tokens_total"], r["llm_calls"], r["gate_rate"], r["mean_conf"],
+            r["verified_rate"], r["escalated"],
+        ])
+    return buf.getvalue()

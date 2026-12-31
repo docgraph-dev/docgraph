@@ -319,5 +319,21 @@
   NO and 'supravalvular AS' survive. Extraction prompt gains a complete-noun-phrase
   rule (resolve pronouns or skip). Legacy noise quarantined via append-only
   reviews + force re-ingest, same pass as the numeric cleanup.
+- Production reports & metrics suite: **Reports page** (sidebar) with daily
+  run-summary charts — documents/day by outcome, facts/day, tokens/day by
+  pipeline step, extraction tier mix (100% stacked), quality trends (gate /
+  judge-verified / confidence), stage p95 latency/day — plus the full daily
+  table, top-cost documents (click-through to the drawer) and a learning/graph
+  coverage card (feedback, corroboration, inferred edges, calibration, PageRank).
+  7/30/90-day selector, **CSV/JSON export**. Overview gains a last-7-days strip
+  (docs/day, tokens/day, success rate, avg gate rate). Backed by `pro_daily_metrics`
+  rollup table (`daily.py`): one row per day recomputed from events/metrics/usage/
+  stage times, refreshed after each worker batch and ingest run, lazily finalized
+  for past days; timestamp indexes on the source tables. New endpoints
+  `GET /metrics/daily`, `/metrics/daily/export`, `/metrics/coverage`.
+  **Dashboard login**: `DOCGRAPH_PRO_DASHBOARD_PASSWORD` (compose passthrough,
+  set in gitignored `pro/.env`) enables a password gate — pure-ASGI middleware
+  (SSE-safe), signed HttpOnly session cookie (7 days), branded login page,
+  `/login` `/logout` `/session`; empty password keeps dev/test setups open.
 - Tests: 9 pure unit + Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.

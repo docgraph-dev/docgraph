@@ -33,6 +33,7 @@ class Settings:
     verify_sample: int = 8
     verify_guard: float = 0.8
     verify_consensus: bool = True
+    dashboard_password: str = ""  # empty = dashboard/API open (dev default)
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -61,4 +62,5 @@ class Settings:
             verify_sample=int(os.getenv("DOCGRAPH_PRO_VERIFY_SAMPLE", "8")),
             verify_guard=float(os.getenv("DOCGRAPH_PRO_VERIFY_GUARD", "0.8")),
             verify_consensus=os.getenv("DOCGRAPH_PRO_VERIFY_CONSENSUS", "1") not in ("0", "false", "no"),
+            dashboard_password=os.getenv("DOCGRAPH_PRO_DASHBOARD_PASSWORD", ""),
         )

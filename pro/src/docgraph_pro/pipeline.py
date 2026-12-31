@@ -315,6 +315,13 @@ def ingest_paths(
             facts=sum(r.facts for r in reports),
             seconds=round(time.perf_counter() - run_t0, 3),
         )
+        try:
+            from . import daily
+
+            with db.connection(settings) as c:
+                daily.refresh_day(c)
+        except Exception:
+            pass  # rollup must never break ingestion
         return reports
 
     emit(

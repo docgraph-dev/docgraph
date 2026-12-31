@@ -229,6 +229,7 @@
     <div class="navlbl">Monitor</div>
     <a class="nav active" data-nav="overview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg><span>Overview</span></a>
     <a class="nav" data-nav="graph"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="5" cy="6" r="2.5"/><circle cx="19" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M7 7.5l3.5 8M17 7.5l-3.5 8M7.5 6h9"/></svg><span>Knowledge Graph</span></a>
+    <a class="nav" data-nav="reports"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><rect x="7" y="10" width="3" height="8"/><rect x="12" y="6" width="3" height="12"/><rect x="17" y="13" width="3" height="5"/></svg><span>Reports</span></a>
     <div class="navlbl">Intelligence</div>
     <a class="nav" data-nav="accuracy"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="M7 14l4-4 3 3 5-6"/></svg><span>Accuracy &amp; Learning</span></a>
     <a class="nav" data-nav="review"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3 8-8"/><path d="M21 12v7a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2h11"/></svg><span>Review &amp; Governance</span></a>
@@ -279,7 +280,26 @@
 <main>
   <div class="page-head"><h2 id="page-title">Overview</h2><p id="page-desc">Live ingestion monitoring — pipelines, documents, throughput and the worker fleet.</p></div>
 
-  <section class="tablewrap monitor" data-page="overview" id="live-monitor">
+  <div class="perf-grid page" data-page="overview" style="margin-top:0">
+    <div class="tablewrap perf-card">
+      <div class="perf-title">Documents per day — last 7 days</div>
+      <div id="strip-docs"><div class="stage">loading…</div></div>
+    </div>
+    <div class="tablewrap perf-card">
+      <div class="perf-title">Tokens per day — last 7 days</div>
+      <div id="strip-tokens"><div class="stage">loading…</div></div>
+    </div>
+    <div class="tablewrap perf-card">
+      <div class="perf-title">Success rate — last 7 days</div>
+      <div class="kpi ok" style="padding:8px 0"><b id="strip-success">—</b>done / (done + failed)</div>
+    </div>
+    <div class="tablewrap perf-card">
+      <div class="perf-title">Avg evidence-gate pass rate — last 7 days</div>
+      <div class="kpi run" style="padding:8px 0"><b id="strip-gate">—</b>kept / proposed relations</div>
+    </div>
+  </div>
+
+  <section class="tablewrap monitor" data-page="overview" id="live-monitor" style="margin-top:16px">
     <button class="monitor-head" id="monitor-toggle" aria-expanded="false" aria-controls="live-monitor-body">
       <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
       <span class="monitor-title">Live ingestion monitoring</span>
@@ -367,6 +387,69 @@
     </div>
     <div class="legend" id="graph-legend"></div>
     <div class="empty" id="graph-empty">Load the graph to explore entities and relationships.</div>
+  </div>
+
+  <div class="page" data-page="reports" style="margin-top:16px">
+    <div class="tablewrap" style="padding:12px 14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+      <span class="stage" style="font-weight:600">Daily run summaries</span>
+      <select id="reports-range" aria-label="time range">
+        <option value="7">last 7 days</option>
+        <option value="30" selected>last 30 days</option>
+        <option value="90">last 90 days</option>
+      </select>
+      <span class="pager">
+        <button id="export-csv" class="act run">Export CSV</button>
+        <button id="export-json" class="act">Export JSON</button>
+      </span>
+      <span class="stage" id="reports-stamp" style="margin-left:auto"></span>
+    </div>
+    <div class="perf-grid">
+      <div class="tablewrap perf-card">
+        <div class="perf-title">Documents per day — outcomes</div>
+        <div id="ch-docs"></div><div class="legend" id="lg-docs"></div>
+      </div>
+      <div class="tablewrap perf-card">
+        <div class="perf-title">Facts extracted per day</div>
+        <div id="ch-facts"></div>
+      </div>
+      <div class="tablewrap perf-card">
+        <div class="perf-title">Tokens per day — by pipeline step</div>
+        <div id="ch-tokens"></div><div class="legend" id="lg-tokens"></div>
+      </div>
+      <div class="tablewrap perf-card">
+        <div class="perf-title">Extraction tier mix — share of documents</div>
+        <div id="ch-tiers"></div><div class="legend" id="lg-tiers"></div>
+      </div>
+      <div class="tablewrap perf-card">
+        <div class="perf-title">Quality trends — gate pass / judge verified / confidence</div>
+        <div id="ch-quality"></div>
+      </div>
+      <div class="tablewrap perf-card">
+        <div class="perf-title">Stage p95 latency per day (seconds)</div>
+        <div id="ch-latency"></div>
+      </div>
+    </div>
+    <div class="tablewrap" style="margin-top:16px">
+      <table>
+        <caption>Daily summary — every metric, exportable</caption>
+        <thead><tr>
+          <th>Day</th><th>Docs</th><th>Failed</th><th>Skipped</th><th>Facts</th><th>Runs</th>
+          <th>Tokens</th><th>Calls</th><th>Gate</th><th>Verified</th><th>Escalated</th>
+        </tr></thead>
+        <tbody id="daily-rows"></tbody>
+      </table>
+      <div class="empty" id="daily-empty" hidden>No daily data yet.</div>
+    </div>
+    <div class="perf-grid" style="margin-top:16px">
+      <div class="tablewrap perf-card">
+        <div class="perf-title">Most expensive documents — total tokens (click to open)</div>
+        <div id="cost-top"><div class="stage">loading…</div></div>
+      </div>
+      <div class="tablewrap perf-card">
+        <div class="perf-title">Learning &amp; graph coverage</div>
+        <div id="coverage-card"><div class="stage">loading…</div></div>
+      </div>
+    </div>
   </div>
 
   <div class="tablewrap page" data-page="accuracy" style="margin-top:16px">
@@ -1172,6 +1255,255 @@ function usagePanel(u) {
   return h;
 }
 
+// ---- daily charts (inline SVG; dataviz reference palette, direct labels) ----
+const DPAL = {
+  done: "#166534", failed: "#be123c", skipped: "#64748b",
+  extract: "#1d4ed8", metadata: "#0891b2", verify: "#7c3aed", refine: "#b45309", other: "#94a3b8",
+  regex: "#166534", gliner: "#0891b2", llm: "#1d4ed8", big_llm: "#7c3aed",
+  gate: "#1d4ed8", verified: "#166534", conf: "#b45309",
+  parse: "#0891b2", write: "#b45309"
+};
+const fmtN = (n) => Number(n || 0).toLocaleString();
+const dayLbl = (d) => d.slice(5);
+
+function legend(pairs) {
+  return pairs.map((p) => "<span><i style='background:" + p[1] + "'></i>" + p[0] + "</span>").join("");
+}
+
+function xTicks(days, W, L, R, H, B) {
+  const n = days.length;
+  const step = Math.max(1, Math.ceil(n / 6));
+  let t = "";
+  for (let i = 0; i < n; i += step) {
+    const x = L + (i + 0.5) * ((W - L - R) / n);
+    t += "<text x='" + x.toFixed(1) + "' y='" + (H - 5) + "' font-size='9' fill='#94a3b8' text-anchor='middle'>" + dayLbl(days[i].day) + "</text>";
+  }
+  return t;
+}
+
+function stackedBars(days, keys, colors, unit) {
+  const W = 560, H = 150, P = 8, T = 16, B = 18;
+  if (!days.length) return "<div class='stage'>no data yet</div>";
+  const totals = days.map((d) => keys.reduce((s, k) => s + (d[k] || 0), 0));
+  const max = Math.max(1, ...totals);
+  const n = days.length, slot = (W - 2 * P) / n;
+  const bw = Math.max(2, Math.min(26, slot * 0.7));
+  const y = (v) => H - B - (v / max) * (H - B - T);
+  let bars = "";
+  days.forEach((d, i) => {
+    const x = P + i * slot + (slot - bw) / 2;
+    let acc = 0;
+    keys.forEach((k) => {
+      const v = d[k] || 0;
+      if (!v) return;
+      bars += "<rect x='" + x.toFixed(1) + "' y='" + y(acc + v).toFixed(1) +
+        "' width='" + bw.toFixed(1) + "' height='" + ((v / max) * (H - B - T)).toFixed(1) +
+        "' fill='" + colors[k] + "'/>";
+      acc += v;
+    });
+  });
+  return "<svg viewBox='0 0 " + W + " " + H + "' width='100%' height='" + H + "' role='img' aria-label='daily stacked bars'>" +
+    "<line x1='" + P + "' y1='" + (H - B) + "' x2='" + (W - P) + "' y2='" + (H - B) + "' stroke='#e2e8f0'/>" +
+    bars + xTicks(days, W, P, P, H, B) +
+    "<text x='" + P + "' y='11' font-size='10' fill='#475569'>peak " + fmtN(max) + (unit || "") + "/day</text></svg>";
+}
+
+function shareBars(days, keys, colors) {
+  const W = 560, H = 150, P = 8, T = 16, B = 18;
+  if (!days.length) return "<div class='stage'>no data yet</div>";
+  const n = days.length, slot = (W - 2 * P) / n;
+  const bw = Math.max(2, Math.min(26, slot * 0.7));
+  const plot = H - B - T;
+  let bars = "";
+  days.forEach((d, i) => {
+    const total = keys.reduce((s, k) => s + (d[k] || 0), 0);
+    if (!total) return;
+    const x = P + i * slot + (slot - bw) / 2;
+    let acc = 0;
+    keys.forEach((k) => {
+      const v = d[k] || 0;
+      if (!v) return;
+      const h = (v / total) * plot;
+      bars += "<rect x='" + x.toFixed(1) + "' y='" + (H - B - acc - h).toFixed(1) +
+        "' width='" + bw.toFixed(1) + "' height='" + h.toFixed(1) + "' fill='" + colors[k] + "'/>";
+      acc += h;
+    });
+  });
+  return "<svg viewBox='0 0 " + W + " " + H + "' width='100%' height='" + H + "' role='img' aria-label='daily tier share'>" +
+    "<line x1='" + P + "' y1='" + (H - B) + "' x2='" + (W - P) + "' y2='" + (H - B) + "' stroke='#e2e8f0'/>" +
+    bars + xTicks(days, W, P, P, H, B) +
+    "<text x='" + P + "' y='11' font-size='10' fill='#475569'>100% of documents per day</text></svg>";
+}
+
+function areaLine(days, sel, color, unit) {
+  const W = 560, H = 110, P = 8, T = 16, B = 18;
+  if (!days.length) return "<div class='stage'>no data yet</div>";
+  const vals = days.map(sel);
+  const max = Math.max(1, ...vals);
+  const n = days.length;
+  const x = (i) => P + (i + 0.5) * ((W - 2 * P) / n);
+  const y = (v) => H - B - (v / max) * (H - B - T);
+  const pts = vals.map((v, i) => x(i).toFixed(1) + "," + y(v).toFixed(1));
+  const area = "M" + x(0).toFixed(1) + "," + (H - B) + " L" + pts.join(" L") +
+    " L" + x(n - 1).toFixed(1) + "," + (H - B) + " Z";
+  return "<svg viewBox='0 0 " + W + " " + H + "' width='100%' height='" + H + "' role='img' aria-label='daily trend'>" +
+    "<path d='" + area + "' fill='" + color + "22'/>" +
+    "<polyline points='" + pts.join(" ") + "' fill='none' stroke='" + color + "' stroke-width='2'/>" +
+    "<line x1='" + P + "' y1='" + (H - B) + "' x2='" + (W - P) + "' y2='" + (H - B) + "' stroke='#e2e8f0'/>" +
+    xTicks(days, W, P, P, H, B) +
+    "<text x='" + P + "' y='11' font-size='10' fill='#475569'>peak " + fmtN(max) + (unit || "") + "</text>" +
+    "<text x='" + (W - P) + "' y='11' font-size='10' fill='" + color + "' text-anchor='end'>latest " + fmtN(vals[n - 1]) + (unit || "") + "</text></svg>";
+}
+
+function multiLine(days, series, fixedMax) {
+  const W = 560, H = 160, L = 30, R = 96, T = 12, B = 18;
+  if (!days.length) return "<div class='stage'>no data yet</div>";
+  const n = days.length;
+  const all = series.flatMap((s) => days.map(s.sel).filter((v) => v != null));
+  if (!all.length) return "<div class='stage'>no data yet</div>";
+  const max = fixedMax || Math.max(0.001, ...all);
+  const x = (i) => L + (i + 0.5) * ((W - L - R) / n);
+  const y = (v) => T + (1 - v / max) * (H - T - B);
+  const gridVals = fixedMax ? [0, 0.5, 1] : [0, max / 2, max];
+  const grid = gridVals.map((v) =>
+    "<line x1='" + L + "' y1='" + y(v).toFixed(1) + "' x2='" + (W - R) + "' y2='" + y(v).toFixed(1) + "' stroke='#e2e8f0'/>" +
+    "<text x='" + (L - 5) + "' y='" + (y(v) + 3).toFixed(1) + "' font-size='9' fill='#94a3b8' text-anchor='end'>" +
+    (fixedMax ? v.toFixed(1) : fmtN(Math.round(v * 10) / 10)) + "</text>").join("");
+  let lines = "", labels = "";
+  const endYs = [];
+  series.forEach((s) => {
+    const pts = [];
+    let lastI = -1, lastV = null;
+    days.forEach((d, i) => {
+      const v = s.sel(d);
+      if (v == null) return;
+      pts.push(x(i).toFixed(1) + "," + y(v).toFixed(1));
+      lastI = i; lastV = v;
+    });
+    if (!pts.length) return;
+    lines += "<polyline points='" + pts.join(" ") + "' fill='none' stroke='" + s.color + "' stroke-width='2'/>" +
+      "<circle cx='" + x(lastI).toFixed(1) + "' cy='" + y(lastV).toFixed(1) + "' r='2.5' fill='" + s.color + "'/>";
+    let ly = y(lastV);
+    while (endYs.some((v) => Math.abs(v - ly) < 12)) ly += 12;
+    endYs.push(ly);
+    labels += "<text x='" + (W - R + 6) + "' y='" + (ly + 3).toFixed(1) + "' font-size='10' fill='" + s.color + "'>" +
+      s.label + " " + s.fmt(lastV) + "</text>";
+  });
+  return "<svg viewBox='0 0 " + W + " " + H + "' width='100%' height='" + H + "' role='img' aria-label='daily trend lines'>" +
+    grid + lines + labels + xTicks(days, W, L, R, H, B) + "</svg>";
+}
+
+let reportsRange = 30;
+
+function renderReports(days) {
+  $("ch-docs").innerHTML = stackedBars(
+    days.map((d) => ({ day: d.day, done: d.docs_done, failed: d.docs_failed, skipped: d.docs_skipped })),
+    ["done", "failed", "skipped"], DPAL);
+  $("lg-docs").innerHTML = legend([["done", DPAL.done], ["failed", DPAL.failed], ["skipped", DPAL.skipped]]);
+  $("ch-facts").innerHTML = areaLine(days, (d) => d.facts, DPAL.extract);
+  const tdays = days.map((d) => {
+    const s = d.tokens_by_step || {};
+    return { day: d.day, extract: s.extract || 0, metadata: s.metadata || 0,
+      verify: (s.verify || 0) + (s.judge_gate || 0),
+      refine: (s.refine_extract || 0) + (s.refine_verify || 0),
+      other: (s.big_extract || 0) + (s.embed || 0) };
+  });
+  $("ch-tokens").innerHTML = stackedBars(tdays, ["extract", "metadata", "verify", "refine", "other"], DPAL);
+  $("lg-tokens").innerHTML = legend([["extract", DPAL.extract], ["metadata", DPAL.metadata],
+    ["verify/judge", DPAL.verify], ["refine", DPAL.refine], ["big/embed", DPAL.other]]);
+  $("ch-tiers").innerHTML = shareBars(days.map((d) => Object.assign({ day: d.day }, d.tier_mix || {})),
+    ["regex", "gliner", "llm", "big_llm"], DPAL);
+  $("lg-tiers").innerHTML = legend([["regex", DPAL.regex], ["gliner", DPAL.gliner],
+    ["llm", DPAL.llm], ["big llm", DPAL.big_llm]]);
+  $("ch-quality").innerHTML = multiLine(days, [
+    { sel: (d) => d.gate_rate, color: DPAL.gate, label: "gate", fmt: (v) => v.toFixed(2) },
+    { sel: (d) => d.verified_rate, color: DPAL.verified, label: "verified", fmt: (v) => v.toFixed(2) },
+    { sel: (d) => d.mean_conf, color: DPAL.conf, label: "conf", fmt: (v) => v.toFixed(2) }], 1);
+  $("ch-latency").innerHTML = multiLine(days, ["parse", "extract", "write"].map((k) => ({
+    sel: (d) => (d.stage_p95 || {})[k] != null ? d.stage_p95[k] : null,
+    color: DPAL[k], label: k + " p95", fmt: (v) => v.toFixed(1) + "s" })));
+  const tb = $("daily-rows");
+  tb.innerHTML = "";
+  $("daily-empty").hidden = days.length > 0;
+  for (const d of [...days].reverse()) {
+    const tr = document.createElement("tr");
+    tr.style.cursor = "default";
+    tr.innerHTML = "<td class='doc'>" + esc(d.day) + "</td>" +
+      "<td class='time'>" + fmtN(d.docs_done) + "</td>" +
+      "<td class='time" + (d.docs_failed ? " bad" : "") + "'>" + fmtN(d.docs_failed) + "</td>" +
+      "<td class='time'>" + fmtN(d.docs_skipped) + "</td>" +
+      "<td class='time'>" + fmtN(d.facts) + "</td>" +
+      "<td class='time'>" + fmtN(d.runs) + "</td>" +
+      "<td class='time'>" + fmtN(d.tokens_total) + "</td>" +
+      "<td class='time'>" + fmtN(d.llm_calls) + "</td>" +
+      "<td class='time'>" + (d.gate_rate != null ? Math.round(d.gate_rate * 100) + "%" : "—") + "</td>" +
+      "<td class='time'>" + (d.verified_rate != null ? Math.round(d.verified_rate * 100) + "%" : "—") + "</td>" +
+      "<td class='time'>" + fmtN(d.escalated) + "</td>";
+    tb.appendChild(tr);
+  }
+}
+
+function renderCostTop(rows) {
+  const el = $("cost-top");
+  if (!rows.length) { el.innerHTML = "<div class='stage'>no token usage recorded yet</div>"; return; }
+  el.innerHTML = "<table style='min-width:0'><thead><tr><th>Document</th><th>Tokens</th><th>Calls</th></tr></thead><tbody>" +
+    rows.map((r) => "<tr data-doc='" + esc(r.doc_id) + "'><td><div class='doc'>" +
+      esc(r.title || (r.path || "").split(/[\\/]/).pop() || r.doc_id) +
+      "</div><div class='path'>" + esc(r.doc_id) + "</div></td>" +
+      "<td class='time'>" + fmtN(r.total_tokens) + "</td><td class='time'>" + fmtN(r.calls) + "</td></tr>").join("") +
+    "</tbody></table>";
+  el.querySelectorAll("tr[data-doc]").forEach((tr) =>
+    tr.addEventListener("click", () => openDrawer(tr.dataset.doc)));
+}
+
+function renderCoverage(c) {
+  const fb = c.feedback || {}, cal = c.calibration || {};
+  $("coverage-card").innerHTML = "<div class='meta'>" +
+    "<span>feedback accepted / rejected</span><b>" + fmtN(fb.accepted) + " / " + fmtN(fb.rejected) + "</b>" +
+    "<span>corroboration links</span><b>" + fmtN(c.corroboration_links) + "</b>" +
+    "<span>inferred edges</span><b>" + fmtN(c.inferred_edges) + "</b>" +
+    "<span>calibration acceptance</span><b>" +
+    (cal.accept_rate != null ? Math.round(cal.accept_rate * 100) + "% (n=" + fmtN(cal.n) + ")" : "—") + "</b>" +
+    "<span>top PageRank entities</span><b>" +
+    ((c.pagerank_top || []).map((p) => esc(p.entity)).join(", ") || "—") + "</b></div>";
+}
+
+async function pollReports() {
+  try {
+    const r = await fetch("/metrics/daily?days=" + reportsRange);
+    if (r.status === 401) { location = "/login"; return; }
+    if (r.ok) {
+      const data = await r.json();
+      renderReports(data.days);
+      $("reports-stamp").textContent = "updated " + fmtT(data.generated_at);
+    }
+  } catch (_) { /* best-effort */ }
+  try {
+    const u = await fetch("/usage?limit=8");
+    if (u.ok) renderCostTop(await u.json());
+  } catch (_) { /* best-effort */ }
+  try {
+    const c = await fetch("/metrics/coverage");
+    if (c.ok) renderCoverage(await c.json());
+  } catch (_) { /* best-effort */ }
+}
+
+async function pollDailyStrip() {
+  try {
+    const r = await fetch("/metrics/daily?days=7");
+    if (!r.ok) return;
+    const days = (await r.json()).days;
+    $("strip-docs").innerHTML = areaLine(days, (d) => d.docs_done, DPAL.done);
+    $("strip-tokens").innerHTML = areaLine(days, (d) => d.tokens_total, DPAL.extract);
+    const done = days.reduce((s, d) => s + d.docs_done, 0);
+    const failed = days.reduce((s, d) => s + d.docs_failed, 0);
+    $("strip-success").textContent = done + failed ? Math.round(done / (done + failed) * 100) + "%" : "—";
+    const gates = days.map((d) => d.gate_rate).filter((v) => v != null);
+    $("strip-gate").textContent = gates.length
+      ? (gates.reduce((a, b) => a + b, 0) / gates.length).toFixed(2) : "—";
+  } catch (_) { /* best-effort */ }
+}
+
 async function pollReprocessed() {
   try {
     const r = await fetch("/reprocessed");
@@ -1269,6 +1601,7 @@ $("follow").addEventListener("change", (e) => {
 async function pollFleet() {
   try {
     const r = await fetch("/queue/stats");
+    if (r.status === 401) { location = "/login"; return; }
     if (!r.ok) return;
     const s = await r.json();
     const q = s.queue || {};
@@ -1747,6 +2080,7 @@ function exploreGraph(entity) {
 const PAGES = {
   overview: ["Overview", "Live ingestion monitoring — pipelines, documents, throughput and the worker fleet."],
   graph: ["Knowledge Graph", "Explore entities and relationships — search, expand neighborhoods, drag and zoom."],
+  reports: ["Reports", "Daily run summaries — volume, cost, quality, tier mix and latency, with CSV/JSON export."],
   accuracy: ["Accuracy & Learning", "Champion promotion, evaluation history, drift, routing and re-processing."],
   review: ["Review & Governance", "Active-learning review queue, alias decisions and dead-letter recovery."],
   upload: ["Upload Documents", "Point to a folder or upload files to enqueue documents for ingestion."],
@@ -1764,6 +2098,7 @@ function showPage(name) {
   $("topbar-title").textContent = t;
   $("topbar-sub").textContent = d;
   if (name === "graph" && !gNodes.length) loadGraph(null);
+  if (name === "reports") pollReports();
   if (name === "upload") { pollUploadQueue(); pollSharePoint(); }
 }
 document.querySelectorAll("#sidebar a.nav").forEach((a) => {
@@ -1903,6 +2238,10 @@ $("sp-add").addEventListener("click", async () => {
 
 $("rq-strategy").addEventListener("change", () => pollImprove());
 
+$("reports-range").addEventListener("change", (e) => { reportsRange = Number(e.target.value); pollReports(); });
+$("export-csv").addEventListener("click", () => window.open("/metrics/daily/export?days=" + reportsRange + "&format=csv"));
+$("export-json").addEventListener("click", () => window.open("/metrics/daily/export?days=" + reportsRange + "&format=json"));
+
 $("doc-search").addEventListener("input", (e) => { docFilter = e.target.value; docPage = 0; renderRows(); });
 $("doc-status").addEventListener("change", (e) => { docStatus = e.target.value; docPage = 0; renderRows(); });
 $("doc-sort").addEventListener("change", (e) => { docSort = e.target.value; renderRows(); });
@@ -1933,6 +2272,10 @@ $("doc-next").addEventListener("click", () => { docPage++; renderRows(); });
   setInterval(pollAliases, 8000);
   pollImprove();
   setInterval(pollImprove, 8000);
+  pollDailyStrip();
+  setInterval(pollDailyStrip, 30000);
+  pollReports();
+  setInterval(pollReports, 60000);
   setMonitor(monitorOpen);
   showPage("overview");
 })();

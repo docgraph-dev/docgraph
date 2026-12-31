@@ -351,6 +351,35 @@ CREATE TABLE IF NOT EXISTS pro_calibration_model (
     trained_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+CREATE TABLE IF NOT EXISTS pro_daily_metrics (
+    day DATE PRIMARY KEY,
+    docs_done INT NOT NULL DEFAULT 0,
+    docs_failed INT NOT NULL DEFAULT 0,
+    docs_skipped INT NOT NULL DEFAULT 0,
+    facts INT NOT NULL DEFAULT 0,
+    runs INT NOT NULL DEFAULT 0,
+    avg_run_seconds REAL,
+    tokens_prompt BIGINT NOT NULL DEFAULT 0,
+    tokens_completion BIGINT NOT NULL DEFAULT 0,
+    tokens_total BIGINT NOT NULL DEFAULT 0,
+    llm_calls INT NOT NULL DEFAULT 0,
+    tokens_by_step JSONB NOT NULL DEFAULT '{}',
+    tier_mix JSONB NOT NULL DEFAULT '{}',
+    escalated INT NOT NULL DEFAULT 0,
+    gate_rate REAL,
+    mean_conf REAL,
+    verified_rate REAL,
+    stage_p50 JSONB NOT NULL DEFAULT '{}',
+    stage_p95 JSONB NOT NULL DEFAULT '{}',
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_queue_finished ON pro_queue (finished_at);
+CREATE INDEX IF NOT EXISTS idx_doc_usage_at ON pro_doc_usage (at);
+CREATE INDEX IF NOT EXISTS idx_doc_metrics_at ON pro_doc_metrics (at);
+CREATE INDEX IF NOT EXISTS idx_events_at ON pro_events (at);
+CREATE INDEX IF NOT EXISTS idx_stage_times_at ON pro_stage_times (at);
+
 CREATE TABLE IF NOT EXISTS pro_sharepoint_sources (
     id BIGSERIAL PRIMARY KEY,
     name TEXT UNIQUE NOT NULL,
@@ -673,7 +702,7 @@ def truncate_all(conn: Connection) -> None:
         "pro_evaluations, pro_champions, pro_routing, pro_ml_routing, "
         "pro_conf_calibration, pro_corroboration, pro_inferred, "
         "pro_negative_examples, pro_calibration_model, "
-        "pro_sharepoint_sources RESTART IDENTITY CASCADE"
+        "pro_sharepoint_sources, pro_daily_metrics RESTART IDENTITY CASCADE"
     )
     conn.commit()
     from . import analytics  # lazy: analytics imports db
