@@ -249,11 +249,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return history.term_history(c, term, known_at)
 
     @app.get("/documents")
-    def documents():
+    def documents(limit: int = 200, offset: int = 0):
+        limit, offset = max(1, min(limit, 1000)), max(0, offset)
         with conn() as c:
             rows = c.execute(
                 "SELECT id, title, doc_type, sha256, path, meta, ingested_at "
-                "FROM pro_documents ORDER BY ingested_at"
+                "FROM pro_documents ORDER BY ingested_at LIMIT %s OFFSET %s",
+                (limit, offset),
             ).fetchall()
         return [
             {"id": i, "title": t, "doc_type": dt, "sha256": s, "path": p,
@@ -262,17 +264,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ]
 
     @app.get("/entities")
-    def entities():
+    def entities(limit: int = 200, offset: int = 0):
+        limit, offset = max(1, min(limit, 1000)), max(0, offset)
         with conn() as c:
+            # page the entities first (unique canonical index), then fetch only
+            # this page's aliases — never a GROUP BY over the whole corpus
             rows = c.execute(
-                "SELECT e.id, e.canonical, e.type, "
-                "array_agg(a.alias ORDER BY a.alias) AS aliases "
-                "FROM pro_entities e LEFT JOIN pro_aliases a ON a.entity_id = e.id "
-                "GROUP BY e.id ORDER BY e.canonical"
+                "SELECT id, canonical, type FROM pro_entities "
+                "ORDER BY canonical LIMIT %s OFFSET %s", (limit, offset),
             ).fetchall()
+            aliases: dict[int, list] = {}
+            ids = [r[0] for r in rows]
+            if ids:
+                for eid, al in c.execute(
+                    "SELECT entity_id, alias FROM pro_aliases "
+                    "WHERE entity_id = ANY(%s) ORDER BY alias", (ids,),
+                ).fetchall():
+                    aliases.setdefault(eid, []).append(al)
         return [
-            {"id": i, "canonical": n, "type": t, "aliases": al or []}
-            for i, n, t, al in rows
+            {"id": i, "canonical": n, "type": t, "aliases": aliases.get(i, [])}
+            for i, n, t in rows
         ]
 
     @app.get("/analytics/pagerank")
@@ -381,11 +392,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         for i, uf in enumerate(files):
             rel = rels[i] if i < len(rels) and rels[i] else (uf.filename or f"file_{i}")
             rel = str(rel).replace("\\", "/").lstrip("/")
-            dest = (updir / rel).resolve()
-            if not str(dest).startswith(str(updir)):
-                raise HTTPException(400, "invalid upload path")
+            data = await uf.read()
+            if settings.storage == "cas":
+                # content-addressed, sha-prefix sharded: directories stay small
+                # at millions of files and identical uploads dedupe naturally
+                sha = hashlib.sha256(data).hexdigest()
+                dest = (updir / sha[:2] / sha[2:4] /
+                        f"{sha}{Path(rel).suffix.lower()}").resolve()
+            else:
+                dest = (updir / rel).resolve()
+                if not str(dest).startswith(str(updir)):
+                    raise HTTPException(400, "invalid upload path")
             dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(await uf.read())
+            dest.write_bytes(data)
             saved.append(str(dest))
         result = queue.enqueue(saved, settings, recursive=False, force=force,
                                label=label or "browser upload")

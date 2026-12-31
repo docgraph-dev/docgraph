@@ -567,6 +567,31 @@ def usage(
 
 
 @app.command()
+def prune(
+    ctx: typer.Context,
+    queue_days: int = typer.Option(180, "--queue-days", help="Archive done queue rows older than this"),
+    dry_run: bool = typer.Option(False, "--dry-run"),
+):
+    """Retention: drop expired monthly partitions, archive finished queue rows."""
+    from . import db, lifecycle
+
+    with db.connection(_settings(ctx)) as conn:
+        for table, days in lifecycle.RETENTION_DAYS.items():
+            if lifecycle.is_partitioned(conn, table):
+                if not dry_run:
+                    lifecycle.ensure_partitions(conn, table)  # stay ahead of inserts
+                dropped = lifecycle.prune_partitions(conn, table, days, dry_run)
+                print(f"{table}: {'would drop' if dry_run else 'dropped'} "
+                      f"{len(dropped)} partition(s) older than {days}d")
+            else:
+                print(f"[dim]{table}: not partitioned — run "
+                      f"pro/scripts/partition_large_tables.py at provisioning[/]")
+        n = lifecycle.archive_queue(conn, queue_days, dry_run)
+        print(f"queue: {'would archive' if dry_run else 'archived'} {n} done row(s) "
+              f"older than {queue_days}d")
+
+
+@app.command()
 def reprocessed(ctx: typer.Context, as_json: bool = typer.Option(False, "--json")):
     """Documents re-processed for accuracy (tier-1 escalations and refinements)."""
     from . import db

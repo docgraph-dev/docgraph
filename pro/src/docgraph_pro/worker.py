@@ -161,7 +161,15 @@ def _run_batch(conn, items, settings, emb, llm, predicates, worker_id, log, note
     try:
         from . import daily
 
-        daily.refresh_day(conn)
+        ingested = [r for r in reports if r.status == "ingested"]
+        daily.add_batch(
+            conn,
+            done=len(ingested),
+            failed=sum(1 for r in reports if r.status == "failed"),
+            facts=sum(r.facts for r in ingested),
+            tokens=sum(r.tokens for r in ingested),
+        )
+        daily.refresh_day(conn)  # throttled: quality/tier/latency reconcile
     except Exception:
         conn.rollback()  # rollup must never break the worker loop
     log(

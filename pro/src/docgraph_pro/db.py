@@ -32,6 +32,9 @@ CREATE TABLE IF NOT EXISTS pro_documents (
     meta JSONB NOT NULL DEFAULT '{}',
     ingested_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+-- supersession reference lookups (ILIKE '%ref%') stay index-assisted at scale
+CREATE INDEX IF NOT EXISTS idx_documents_title_trgm ON pro_documents USING gin (title gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS idx_documents_meta_trgm ON pro_documents USING gin ((meta::text) gin_trgm_ops);
 
 CREATE TABLE IF NOT EXISTS pro_entities (
     id BIGSERIAL PRIMARY KEY,
@@ -76,6 +79,7 @@ CREATE INDEX IF NOT EXISTS idx_facts_sp ON pro_facts (subject, predicate);
 CREATE INDEX IF NOT EXISTS idx_facts_recorded ON pro_facts (recorded_at);
 CREATE INDEX IF NOT EXISTS idx_facts_doc ON pro_facts (doc_id);
 CREATE INDEX IF NOT EXISTS idx_facts_supersedes ON pro_facts (supersedes);
+CREATE INDEX IF NOT EXISTS idx_facts_object ON pro_facts (object);
 
 CREATE TABLE IF NOT EXISTS pro_reviews (
     id BIGSERIAL PRIMARY KEY,
@@ -175,6 +179,11 @@ CREATE TABLE IF NOT EXISTS pro_queue (
 );
 CREATE INDEX IF NOT EXISTS idx_queue_claim ON pro_queue (status, priority DESC, id);
 CREATE INDEX IF NOT EXISTS idx_queue_job ON pro_queue (job_id, status);
+-- matches claim_batch's ORDER BY exactly so claiming is an index walk, not a
+-- sort over all queued rows (18M-row backfill)
+CREATE INDEX IF NOT EXISTS idx_queue_claimable ON pro_queue
+    (priority DESC, (CASE complexity WHEN 'simple' THEN 0 WHEN 'standard' THEN 1 ELSE 2 END), id)
+    WHERE status = 'queued';
 
 CREATE TABLE IF NOT EXISTS pro_workers (
     id TEXT PRIMARY KEY,
@@ -913,19 +922,46 @@ def feedback_list(conn, limit: int = 100) -> list[dict]:
     ]
 
 
-def detect_contradictions(conn, doc_id: str | None = None) -> list[dict]:
+def detect_contradictions(conn, doc_id: str | None = None,
+                          max_candidates: int = 5000) -> list[dict]:
     """Visible facts sharing (subject, predicate) but differing in object are
-    contradictions. Returns newly recorded pairs (deduplicated)."""
+    contradictions. Returns newly recorded pairs (deduplicated).
+
+    With doc_id, only facts sharing the document's own (subject, predicate)
+    keys are scanned via idx_facts_sp — never the whole graph (O(doc) instead
+    of O(corpus)). max_candidates bounds pathological fan-out; the unscoped
+    form remains available as an explicit maintenance operation."""
     p = defaults(conn, None, None)
-    scope = "AND f.doc_id = %(doc_id)s" if doc_id else ""
-    rows = conn.execute(
-        f"""
-        {CHAIN_CTE}
-        SELECT {FACT_COLUMNS}
-        FROM pro_facts f {VISIBILITY} {scope}
-        """,
-        {**p, "doc_id": doc_id},
-    ).fetchall()
+    if doc_id:
+        keys = conn.execute(
+            f"{CHAIN_CTE} SELECT DISTINCT f.subject, f.predicate "
+            f"FROM pro_facts f {VISIBILITY} AND f.doc_id = %(doc_id)s",
+            {**p, "doc_id": doc_id},
+        ).fetchall()
+        if not keys:
+            return []
+        rows = conn.execute(
+            f"""
+            {CHAIN_CTE}
+            SELECT {FACT_COLUMNS}
+            FROM pro_facts f
+            JOIN unnest(%(subjects)s::text[], %(predicates)s::text[]) AS k(s, p)
+              ON f.subject = k.s AND f.predicate = k.p
+            {VISIBILITY}
+            LIMIT %(max_candidates)s
+            """,
+            {**p, "subjects": [k[0] for k in keys], "predicates": [k[1] for k in keys],
+             "max_candidates": max_candidates},
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            f"""
+            {CHAIN_CTE}
+            SELECT {FACT_COLUMNS}
+            FROM pro_facts f {VISIBILITY}
+            """,
+            p,
+        ).fetchall()
     groups: dict[tuple, list] = {}
     for r in rows:
         fid, _doc, subj, pred, obj = r[0], r[1], r[2], r[3], r[4]
@@ -970,20 +1006,61 @@ def contradictions_list(conn, open_only: bool = True, limit: int = 100) -> list[
     ]
 
 
-def detect_corroboration(conn, doc_id: str | None = None) -> list[dict]:
+def detect_corroboration(conn, doc_id: str | None = None,
+                         max_candidates: int = 5000) -> list[dict]:
     """Link agreeing facts (same normalized subject/predicate/object) across
     documents. The earliest fact is canonical; other sources' evidence is recorded
     as corroboration of it. Fact rows are never mutated or removed (append-only);
-    the support count boosts effective confidence downstream. When doc_id is given,
-    only groups involving that document are processed."""
+    the support count boosts effective confidence downstream.
+
+    With doc_id, candidates are fetched by the document's subjects (expanded
+    with known aliases) and predicates (plus underscore variants) via indexed
+    joins — never a full-corpus scan. max_candidates bounds pathological
+    fan-out (approximate for ultra-common subjects); the unscoped form remains
+    available as an explicit maintenance/mining operation."""
+    import re as _re
+
     from .metrics import triple_key
     from .ontology import Ontology
 
     ont = Ontology.load()
     p = defaults(conn, None, None)
-    rows = conn.execute(
-        f"{CHAIN_CTE} SELECT {FACT_COLUMNS} FROM pro_facts f {VISIBILITY}", p
-    ).fetchall()
+    if doc_id:
+        doc_rows = conn.execute(
+            f"{CHAIN_CTE} SELECT {FACT_COLUMNS} FROM pro_facts f {VISIBILITY} "
+            "AND f.doc_id = %(doc_id)s", {**p, "doc_id": doc_id},
+        ).fetchall()
+        if not doc_rows:
+            return []
+        subjects = {r[2] for r in doc_rows}
+        alias_rows = conn.execute(
+            "SELECT a.alias FROM pro_aliases a JOIN pro_entities e ON e.id = a.entity_id "
+            "WHERE e.canonical = ANY(%s) AND a.source <> 'review'",
+            (sorted(subjects),),
+        ).fetchall()
+        subjects |= {r[0] for r in alias_rows}
+        preds = set()
+        for r in doc_rows:
+            preds.add(r[3])
+            preds.add(_re.sub(r"\s+", "_", r[3].strip().lower()))
+        cand = conn.execute(
+            f"""
+            {CHAIN_CTE}
+            SELECT {FACT_COLUMNS}
+            FROM pro_facts f
+            JOIN unnest(%(subjects)s::text[], %(predicates)s::text[]) AS k(s, p)
+              ON f.subject = k.s AND f.predicate = k.p
+            {VISIBILITY} AND f.doc_id <> %(doc_id)s
+            LIMIT %(max_candidates)s
+            """,
+            {**p, "subjects": sorted(subjects), "predicates": sorted(preds),
+             "doc_id": doc_id, "max_candidates": max_candidates},
+        ).fetchall()
+        rows = doc_rows + cand
+    else:
+        rows = conn.execute(
+            f"{CHAIN_CTE} SELECT {FACT_COLUMNS} FROM pro_facts f {VISIBILITY}", p
+        ).fetchall()
     groups: dict[tuple, list] = {}
     for r in rows:
         fid, did, subj, pred, obj, ev = r[0], r[1], r[2], r[3], r[4], r[5]

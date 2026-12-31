@@ -54,32 +54,50 @@ def enqueue(
             "INSERT INTO pro_jobs(id, label, total) VALUES (%s,%s,0)",
             (job_id, label or ", ".join(paths)[:200]),
         )
-        for p in files:
-            data = p.read_bytes()
-            sha = hashlib.sha256(data).hexdigest()
-            if not force and conn.execute(
-                "SELECT 1 FROM pro_documents WHERE sha256 = %s", (sha,)
-            ).fetchone():
-                known += 1
+        # chunked bulk inserts: one round-trip per 500 files instead of per file
+        # (18M-document backfill); force re-enqueue revives done/dead rows, a row
+        # actively claimed by a worker is left alone (reported as duplicate)
+        for i in range(0, len(files), 500):
+            metas = []
+            for p in files[i : i + 500]:
+                sha = hashlib.sha256(p.read_bytes()).hexdigest()
+                metas.append((str(p), sha, f"doc:{sha[:12]}", complexity_of(p.stat().st_size)))
+            if not force:
+                known_shas = {r[0] for r in conn.execute(
+                    "SELECT sha256 FROM pro_documents WHERE sha256 = ANY(%s)",
+                    ([m[1] for m in metas],),
+                ).fetchall()}
+                kept = [m for m in metas if m[1] not in known_shas]
+                known += len(metas) - len(kept)
+                metas = kept
+            seen: set[str] = set()
+            uniq = []
+            for m in metas:
+                if m[1] in seen:
+                    dupes += 1  # same content twice in one batch
+                    continue
+                seen.add(m[1])
+                uniq.append(m)
+            if not uniq:
                 continue
-            # force re-enqueue revives a done/dead row for re-processing; a row
-            # actively claimed by a worker is left alone (reported as duplicate)
-            row = conn.execute(
+            rows = conn.execute(
                 "INSERT INTO pro_queue(job_id, path, sha256, doc_id, complexity, priority, force) "
-                "VALUES (%s,%s,%s,%s,%s,%s,%s) "
+                "SELECT %s, p, s, d, c, %s, %s "
+                "FROM unnest(%s::text[], %s::text[], %s::text[], %s::text[]) AS t(p, s, d, c) "
                 "ON CONFLICT (sha256) DO UPDATE SET "
                 "job_id=EXCLUDED.job_id, path=EXCLUDED.path, force=EXCLUDED.force, "
                 "status='queued', attempts=0, retry_after=NULL, last_error=NULL, "
                 "claimed_by=NULL, claimed_at=NULL, finished_at=NULL "
                 "WHERE pro_queue.status <> 'claimed' AND EXCLUDED.force "
-                "RETURNING id",
-                (job_id, str(p), sha, f"doc:{sha[:12]}", complexity_of(len(data)), priority, force),
-            ).fetchone()
-            if row:
-                inserted += 1
-                queued_paths.append(str(p))
-            else:
-                dupes += 1
+                "RETURNING sha256",
+                (job_id, priority, force,
+                 [m[0] for m in uniq], [m[1] for m in uniq],
+                 [m[2] for m in uniq], [m[3] for m in uniq]),
+            ).fetchall()
+            got = {r[0] for r in rows}
+            inserted += len(got)
+            dupes += len(uniq) - len(got)
+            queued_paths.extend(m[0] for m in uniq if m[1] in got)
         conn.execute("UPDATE pro_jobs SET total = %s WHERE id = %s", (inserted, job_id))
         conn.commit()
     events.emit(

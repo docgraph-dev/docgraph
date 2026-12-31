@@ -335,5 +335,30 @@
   set in gitignored `pro/.env`) enables a password gate — pure-ASGI middleware
   (SSE-safe), signed HttpOnly session cookie (7 days), branded login page,
   `/login` `/logout` `/session`; empty password keeps dev/test setups open.
+- 18M-document scale pass (see PRODUCTION.md for topology, fleet sizing, the
+  fact-store decision gate, and provisioning/backfill runbooks):
+  **scoped detection** — contradiction/corroboration checks scan only the
+  document's own (subject, predicate) keys via indexed joins (5 000-candidate
+  cap) instead of the whole visible graph per doc (was O(corpus) per ingest);
+  **bounded analytics** — whole-graph PageRank/communities/paths run on a
+  bounded recent sample (200 K facts), ego drill-down (`graph_view`, neighbors)
+  is exact via indexed SQL expansion (+1 hop classification context), exports
+  capped at 500 K facts; the full entity-name scan is gone from interactive
+  paths. **Paginated** `/documents` + `/entities` (limit/offset, max 1 000;
+  entities page first, aliases fetched per page). **Bulk enqueue** — chunked
+  unnest inserts (500/round-trip) with batched dedupe checks. **Claim index** —
+  partial expression index matching claim_batch's ORDER BY exactly (index walk,
+  not a sort over millions of queued rows). **Rollup throttle + increments** —
+  worker batches add volume/cost deltas to today's row; full recompute at most
+  once per 60 s. **Lifecycle** — `lifecycle.py` + `pro/scripts/partition_large_tables.py`
+  convert events/usage/stage-times/audit to monthly partitions (sequence
+  ownership preserved); `pro prune` drops expired partitions (90/30/365/730 d),
+  archives done queue rows > 180 d, creates partitions ahead. **CAS uploads** —
+  `DOCGRAPH_PRO_STORAGE=cas` shards by sha prefix for millions of files.
+  **Production compose** (`docker-compose.prod.yml`, `.env.example`): managed
+  DSN, vLLM 7B-AWQ GPU service, N workers, password gate; CPU GLiNER disabled
+  (blocks batches on prose — re-enable only with GPU NER). Supersession lookups
+  stay index-assisted via trigram GIN on documents(title/meta); facts(object)
+  indexed for ego expansion.
 - Tests: 9 pure unit + Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.

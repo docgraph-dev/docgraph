@@ -1,0 +1,103 @@
+# Production stack: managed Postgres (pgvector) + GPU inference + dashboard +
+# scalable CPU workers. See PRODUCTION.md for sizing and the provisioning runbook.
+#
+#   1. Provision managed Postgres with pgvector; set DOCGRAPH_PRO_DSN in pro/.env
+#   2. uv run python -c "import sys; sys.argv=['docgraph-pro','migrate']; from docgraph_pro.cli import app; app()"
+#   3. uv run python pro/scripts/partition_large_tables.py   (workers stopped)
+#   4. docker compose -f pro/docker-compose.prod.yml --env-file pro/.env up -d --build
+#
+# Scale workers:  WORKER_REPLICAS=8 docker compose -f pro/docker-compose.prod.yml --env-file pro/.env up -d --scale worker=8
+
+services:
+  vllm:
+    image: vllm/vllm-openai:latest
+    command:
+      - --model
+      - ${EXTRACTION_MODEL:-Qwen/Qwen2.5-7B-Instruct-AWQ}
+      - --served-model-name
+      - ${EXTRACTION_MODEL_NAME:-qwen2.5-7b-awq}
+      - --quantization
+      - awq
+      - --max-model-len
+      - "16384"
+      - --max-num-seqs
+      - "64"
+      - --gpu-memory-utilization
+      - "0.90"
+      - --port
+      - "8000"
+    ports:
+      - "8001:8000"
+    ipc: host
+    volumes:
+      - hf_cache:/root/.cache/huggingface
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5)"]
+      interval: 10s
+      timeout: 10s
+      retries: 90
+      start_period: 300s
+
+  dashboard:
+    build:
+      context: ..
+      dockerfile: pro/Dockerfile
+    image: docgraph-pro:latest
+    ports:
+      - "8000:8000"
+    environment:
+      DOCGRAPH_PRO_DSN: ${DOCGRAPH_PRO_DSN}
+      DOCGRAPH_PRO_DASHBOARD_PASSWORD: ${DOCGRAPH_PRO_DASHBOARD_PASSWORD}
+      DOCGRAPH_PRO_EMBED_PROVIDER: local
+      DOCGRAPH_PRO_UPLOAD_DIR: /data/uploads
+      DOCGRAPH_PRO_STORAGE: cas
+      DOCGRAPH_BASE_URL: http://vllm:8000/v1
+      DOCGRAPH_MODEL: ${EXTRACTION_MODEL_NAME:-qwen2.5-7b-awq}
+      DOCGRAPH_API_KEY: EMPTY
+    volumes:
+      - hf_cache:/root/.cache/huggingface
+      - uploads:/data/uploads
+    depends_on:
+      vllm:
+        condition: service_healthy
+    command: ["docgraph-pro", "serve-api", "--host", "0.0.0.0", "--port", "8000"]
+
+  worker:
+    build:
+      context: ..
+      dockerfile: pro/Dockerfile
+    image: docgraph-pro:latest
+    environment:
+      DOCGRAPH_PRO_DSN: ${DOCGRAPH_PRO_DSN}
+      DOCGRAPH_BASE_URL: http://vllm:8000/v1
+      DOCGRAPH_MODEL: ${EXTRACTION_MODEL_NAME:-qwen2.5-7b-awq}
+      DOCGRAPH_API_KEY: EMPTY
+      DOCGRAPH_PRO_EMBED_PROVIDER: local
+      DOCGRAPH_PRO_CONCURRENCY: ${WORKER_CONCURRENCY:-16}
+      DOCGRAPH_PRO_LLM_TIMEOUT: "300"
+      # CPU GLiNER blocks batches on prose; keep off until a GPU NER tier exists
+      DOCGRAPH_PRO_CASCADE_ML: "0"
+      DOCGRAPH_PRO_UPLOAD_DIR: /data/uploads
+      DOCGRAPH_PRO_STORAGE: cas
+      DOCGRAPH_PRO_PATH_MAP: ${DOCGRAPH_PRO_PATH_MAP:-}
+      DOCGRAPH_PRO_POOL_MAX: ${DOCGRAPH_PRO_POOL_MAX:-24}
+    volumes:
+      - uploads:/data/uploads
+      - hf_cache:/root/.cache/huggingface
+    depends_on:
+      vllm:
+        condition: service_healthy
+    command: ["docgraph-pro", "worker", "--concurrency", "${WORKER_CONCURRENCY:-16}", "--batch", "${WORKER_BATCH:-32}"]
+    deploy:
+      replicas: ${WORKER_REPLICAS:-4}
+
+volumes:
+  hf_cache:
+  uploads:

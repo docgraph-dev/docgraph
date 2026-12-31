@@ -20,15 +20,53 @@ _COLUMNS = (
 )
 
 
+REFRESH_SECONDS = 60
+
+
 def _avg(vals):
     vals = [v for v in vals if v is not None]
     return round(sum(vals) / len(vals), 4) if vals else None
 
 
-def refresh_day(conn, day=None) -> dict:
-    """Recompute one day's rollup from the raw tables and upsert it."""
+def add_batch(conn, *, done: int = 0, failed: int = 0, facts: int = 0,
+              tokens: int = 0) -> None:
+    """Incrementally add one batch's volume/cost to today's row (cheap UPDATE).
+    Quality/tier/latency columns reconcile on the throttled full refresh; the
+    full refresh recomputes counters from raw events, so deltas never double-count.
+    Does not touch updated_at — the throttle must still fire."""
+    if not (done or failed or facts or tokens):
+        return
+    conn.execute(
+        "INSERT INTO pro_daily_metrics(day, docs_done, docs_failed, facts, tokens_total) "
+        "VALUES (current_date, %s, %s, %s, %s) "
+        "ON CONFLICT (day) DO UPDATE SET "
+        "docs_done = pro_daily_metrics.docs_done + EXCLUDED.docs_done, "
+        "docs_failed = pro_daily_metrics.docs_failed + EXCLUDED.docs_failed, "
+        "facts = pro_daily_metrics.facts + EXCLUDED.facts, "
+        "tokens_total = pro_daily_metrics.tokens_total + EXCLUDED.tokens_total",
+        (done, failed, facts, tokens),
+    )
+    conn.commit()
+
+
+def refresh_day(conn, day=None, force: bool = False) -> dict:
+    """Recompute one day's rollup from the raw tables and upsert it. Today's
+    row is throttled to one full recompute per REFRESH_SECONDS (a full-day scan
+    per batch does not survive an 18M-document backfill); past days always
+    recompute when called (callers gate them with the finalize rule)."""
+    today = conn.execute("SELECT current_date").fetchone()[0]
     if day is None:
-        day = conn.execute("SELECT current_date").fetchone()[0]
+        day = today
+    if day == today and not force:
+        row = conn.execute(
+            "SELECT updated_at FROM pro_daily_metrics WHERE day = %s", (day,)
+        ).fetchone()
+        if row:
+            now = conn.execute("SELECT now()").fetchone()[0]
+            if (now - row[0]).total_seconds() < REFRESH_SECONDS:
+                return _row_to_dict(conn.execute(
+                    f"SELECT {_COLUMNS} FROM pro_daily_metrics WHERE day = %s", (day,)
+                ).fetchone())
     # done/failed events cover both ingestion paths (direct CLI and queue
     # workers); distinct docs per day, parse failures before doc_id use path
     done = conn.execute(

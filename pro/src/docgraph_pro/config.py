@@ -20,6 +20,7 @@ class Settings:
     llm_timeout: int = 240
     path_map: str = ""
     uploads_dir: str = "uploads"
+    storage: str = "paths"  # paths | cas (sha-prefix sharded content-addressed)
     tiered: bool = True
     tier_threshold: float = 0.7
     cascade: bool = True
@@ -49,6 +50,7 @@ class Settings:
             llm_timeout=int(os.getenv("DOCGRAPH_PRO_LLM_TIMEOUT", "240")),
             path_map=os.getenv("DOCGRAPH_PRO_PATH_MAP", ""),
             uploads_dir=os.getenv("DOCGRAPH_PRO_UPLOAD_DIR", "uploads"),
+            storage=os.getenv("DOCGRAPH_PRO_STORAGE", "paths"),
             tiered=os.getenv("DOCGRAPH_PRO_TIERED", "1") not in ("0", "false", "no"),
             tier_threshold=float(os.getenv("DOCGRAPH_PRO_TIER_THRESHOLD", "0.7")),
             cascade=os.getenv("DOCGRAPH_PRO_CASCADE", "1") not in ("0", "false", "no"),

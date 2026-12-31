@@ -42,39 +42,49 @@ def _graph_signature(conn, as_of, known_at) -> tuple:
     return (as_of, known_at, *row)
 
 
-def visible_facts(conn, as_of: str | None = None, known_at: str | None = None):
+def visible_facts(conn, as_of: str | None = None, known_at: str | None = None,
+                  limit: int | None = None):
     p = db.defaults(conn, as_of, known_at)
-    rows = conn.execute(
-        f"{db.CHAIN_CTE} SELECT {db.FACT_COLUMNS} FROM pro_facts f {db.VISIBILITY}", p
-    ).fetchall()
+    sql = f"{db.CHAIN_CTE} SELECT {db.FACT_COLUMNS} FROM pro_facts f {db.VISIBILITY}"
+    if limit:
+        sql += f" LIMIT {int(limit)}"
+    rows = conn.execute(sql, p).fetchall()
     return _rows_to_hits(rows)
 
 
 def entity_names(conn) -> set[str]:
-    """Normalized names of all known entities (canonical + aliases)."""
+    """Normalized names of all known entities (canonical + aliases).
+    Maintenance-scale helper — interactive paths no longer call it (a full
+    entity scan does not survive an 18M-document corpus)."""
     names = {norm_name(r[0]) for r in conn.execute("SELECT canonical FROM pro_entities")}
     names |= {norm_name(r[0]) for r in conn.execute("SELECT alias FROM pro_aliases")}
     return names
 
 
-def build_graph(conn, as_of: str | None = None, known_at: str | None = None) -> nx.MultiDiGraph:
-    """Visible fact graph, cached by data signature. Callers that mutate the graph
-    (e.g. export_graphml) must copy it first; read-only analytics may share it."""
-    sig = _graph_signature(conn, as_of, known_at)
+# Whole-graph analytics run on a bounded recent sample at corpus scale; the
+# interactive ego path (_ego_facts) is exact and indexed. Full-graph exports
+# beyond the cap are a batch/sharded job (see PRODUCTION.md).
+MAX_GRAPH_FACTS = 200_000
+
+
+def build_graph(conn, as_of: str | None = None, known_at: str | None = None,
+                max_facts: int = MAX_GRAPH_FACTS) -> nx.MultiDiGraph:
+    """Visible fact graph (bounded by max_facts), cached by data signature.
+    Callers that mutate the graph (e.g. export_graphml) must copy it first;
+    read-only analytics may share it."""
+    sig = (*_graph_signature(conn, as_of, known_at), max_facts)
     cached = _GRAPH_CACHE.get(sig)
     if cached is not None:
         _GRAPH_CACHE.move_to_end(sig)
         return cached
-    g = _build_graph_uncached(conn, as_of, known_at)
+    g = _build_graph_uncached(conn, as_of, known_at, max_facts)
     _GRAPH_CACHE[sig] = g
     while len(_GRAPH_CACHE) > _GRAPH_CACHE_MAX:
         _GRAPH_CACHE.popitem(last=False)
     return g
 
 
-def _build_graph_uncached(conn, as_of, known_at) -> nx.MultiDiGraph:
-    facts = visible_facts(conn, as_of, known_at)
-    names = entity_names(conn)
+def _graph_from_hits(facts) -> nx.MultiDiGraph:
     subjects = {norm_name(h.subject) for h in facts}
     g = nx.MultiDiGraph()
     for h in facts:
@@ -92,10 +102,10 @@ def _build_graph_uncached(conn, as_of, known_at) -> nx.MultiDiGraph:
             continue
         g.add_node(h.subject, kind="Entity")
         obj_n = norm_name(h.object)
-        # an object is an entity node if it is a known entity, participates as a
-        # subject elsewhere, or is not a bare value leaf; otherwise it is a literal
+        # an object is an entity node if it participates as a subject in the
+        # fetched fact set or is not a bare value leaf; otherwise it is a literal
         is_entity = (not obj_bare) and (
-            (obj_n in names) or (obj_n in subjects) or not _VALUE_LEAF.match(h.object)
+            (obj_n in subjects) or not _VALUE_LEAF.match(h.object)
         )
         if is_entity:
             g.add_node(h.object, kind="Entity")
@@ -110,6 +120,40 @@ def _build_graph_uncached(conn, as_of, known_at) -> nx.MultiDiGraph:
                 {"predicate": h.predicate, "object": h.object, "fact_id": h.id}
             )
     return g
+
+
+def _build_graph_uncached(conn, as_of, known_at, max_facts) -> nx.MultiDiGraph:
+    return _graph_from_hits(visible_facts(conn, as_of, known_at, limit=max_facts))
+
+
+def _ego_facts(conn, entity: str, hops: int, cap: int,
+               as_of=None, known_at=None) -> list:
+    """Exact indexed ego expansion: adjacency by subject (idx_facts_sp) and
+    object (idx_facts_object), visibility-filtered, bounded by `cap` facts."""
+    p = db.defaults(conn, as_of, known_at)
+    seen = {entity}
+    frontier = {entity}
+    collected: dict[int, object] = {}
+    for _ in range(max(0, hops)):
+        if not frontier or len(collected) >= cap:
+            break
+        nxt = set()
+        for n in sorted(frontier):
+            if len(collected) >= cap:
+                break
+            rows = conn.execute(
+                f"{db.CHAIN_CTE} SELECT {db.FACT_COLUMNS} FROM pro_facts f "
+                f"{db.VISIBILITY} AND (f.subject = %(n)s OR f.object = %(n)s) "
+                "LIMIT %(per)s",
+                {**p, "n": n, "per": cap},
+            ).fetchall()
+            for h in _rows_to_hits(rows):
+                collected[h.id] = h
+                nxt.add(h.subject)
+                nxt.add(h.object)
+        frontier = nxt - seen
+        seen |= nxt
+    return list(collected.values())[:cap]
 
 
 def pagerank(conn, as_of=None, known_at=None, top: int = 20) -> list[dict]:
@@ -164,7 +208,10 @@ def paths(conn, source: str, target: str, as_of=None, known_at=None) -> dict:
 
 
 def neighbors(conn, entity: str, depth: int = 1, as_of=None, known_at=None) -> dict:
-    g = build_graph(conn, as_of, known_at)
+    # one extra hop of context so objects that are subjects just beyond the
+    # display boundary still classify as entity nodes, not literals
+    hits = _ego_facts(conn, entity, depth + 1, cap=2000, as_of=as_of, known_at=known_at)
+    g = _graph_from_hits(hits)
     if entity not in g:
         return {"entity": entity, "found": False, "facts": []}
     nodes = {entity}
@@ -177,16 +224,14 @@ def neighbors(conn, entity: str, depth: int = 1, as_of=None, known_at=None) -> d
         nxt -= nodes
         nodes |= nxt
         frontier = nxt
-    facts = [
-        h.as_dict() for h in visible_facts(conn, as_of, known_at)
-        if h.subject in nodes and h.object in nodes
-    ]
+    facts = [h.as_dict() for h in hits if h.subject in nodes and h.object in nodes]
     return {"entity": entity, "found": True, "depth": depth,
             "nodes": sorted(nodes), "facts": facts}
 
 
-def export_json(conn, out: str, as_of=None, known_at=None) -> int:
-    g = build_graph(conn, as_of, known_at)
+def export_json(conn, out: str, as_of=None, known_at=None,
+                max_facts: int = 500_000) -> int:
+    g = build_graph(conn, as_of, known_at, max_facts=max_facts)
     payload = {
         "as_of": as_of, "known_at": known_at,
         "nodes": [{"id": n, **g.nodes[n]} for n in g.nodes()],
@@ -199,8 +244,9 @@ def export_json(conn, out: str, as_of=None, known_at=None) -> int:
     return g.number_of_edges()
 
 
-def export_graphml(conn, out: str, as_of=None, known_at=None) -> int:
-    g = build_graph(conn, as_of, known_at).copy()  # mutate a copy, not the cache
+def export_graphml(conn, out: str, as_of=None, known_at=None,
+                   max_facts: int = 500_000) -> int:
+    g = build_graph(conn, as_of, known_at, max_facts=max_facts).copy()  # copy, not the cache
     # GraphML only supports scalar attribute values; serialize lists/dicts (e.g.
     # the literal attributes attached to entity nodes) to JSON strings.
     for _, d in g.nodes(data=True):
@@ -220,10 +266,16 @@ def export_graphml(conn, out: str, as_of=None, known_at=None) -> int:
 def graph_view(conn, entity: str | None = None, hops: int = 2, limit: int = 120,
                as_of=None, known_at=None) -> dict:
     """Nodes + edges for an interactive graph view. With `entity`, returns its
-    ego subgraph (expanded `hops`, capped at `limit` by degree); otherwise the
-    top-`limit` entities by degree. Nodes carry type + degree; edges carry the
+    ego subgraph via exact indexed SQL expansion (expanded `hops`, capped at
+    `limit` by degree); otherwise the top-`limit` entities by degree within the
+    bounded recent-fact sample. Nodes carry type + degree; edges carry the
     predicate, fact id, and confidence."""
-    g = build_graph(conn, as_of, known_at)
+    if entity:
+        # +1 hop of classification context; display expansion below stays at hops
+        g = _graph_from_hits(_ego_facts(
+            conn, entity, hops + 1, cap=max(limit * 4, 200), as_of=as_of, known_at=known_at))
+    else:
+        g = build_graph(conn, as_of, known_at)
     if g.number_of_nodes() == 0:
         return {"nodes": [], "edges": [], "center": None}
     if entity and entity in g:

@@ -103,6 +103,10 @@ services:
       DOCGRAPH_PRO_EMBED_PROVIDER: local
       DOCGRAPH_PRO_CONCURRENCY: "6"
       DOCGRAPH_PRO_LLM_TIMEOUT: "300"
+      # CPU GLiNER costs ~1-4 min/prose doc and blocks the batch (serial cheap
+      # tiers); it rarely wins on prose. Disabled for the prose backfill —
+      # re-enable only with GPU NER (see PRODUCTION.md).
+      DOCGRAPH_PRO_CASCADE_ML: "0"
       DOCGRAPH_PRO_PATH_MAP: benchmarks/corpus=/data/corpus
       DOCGRAPH_PRO_UPLOAD_DIR: /data/uploads
     volumes:
