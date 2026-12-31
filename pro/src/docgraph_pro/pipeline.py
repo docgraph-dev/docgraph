@@ -30,7 +30,7 @@ from .embeddings import Embedder, embed_cached, get_embedder, text_sha
 from .events import EventEmitter
 from .ontology import Ontology, predicate_type
 
-SUFFIXES = {".md", ".txt", ".pdf", ".docx", ".html", ".htm", ".eml", ".pptx", ".xlsx"}
+SUFFIXES = {".md", ".txt", ".csv", ".pdf", ".docx", ".html", ".htm", ".eml", ".pptx", ".xlsx"}
 
 
 @dataclass
@@ -69,7 +69,7 @@ def pro_parse(path: str) -> tuple[str, str]:
     per file, which reloads layout models on every document."""
     p = Path(path)
     sha = hashlib.sha256(p.read_bytes()).hexdigest()
-    if p.suffix.lower() in {".md", ".txt"}:
+    if p.suffix.lower() in {".md", ".txt", ".csv"}:
         return p.read_text(encoding="utf-8", errors="replace"), sha
     global _converter
     with _converter_lock:

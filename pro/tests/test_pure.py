@@ -371,3 +371,13 @@ def test_regex_meta_escalates_ambiguous():
     # ISO date without an explicit effective cue -> the LLM decides
     assert regex_meta("Title: Report\nSome date 2026-01-01 in text.\n") is None
     assert regex_meta("Title: Bad\nEffective from: 2026-13-99\n") is None
+
+
+def test_csv_native_parse(tmp_path):
+    from docgraph_pro.pipeline import collect_paths, pro_parse
+
+    csv = tmp_path / "data.csv"
+    csv.write_text("country,year,value\nFrance,2020,42\n", encoding="utf-8")
+    assert collect_paths([str(csv)], False) == [csv]
+    md, sha = pro_parse(str(csv))
+    assert "France,2020,42" in md and len(sha) == 64
