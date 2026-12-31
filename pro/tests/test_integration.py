@@ -620,6 +620,18 @@ def test_metrics_and_refine_api(conn, settings, docs, embedder, fake_llm, monkey
     reports = ingest_paths([str(docs[0])], settings, embedder=embedder)
     doc_id = reports[0].doc_id
     monkeypatch.setattr(api, "get_embedder", lambda s: FakeEmbedder())
+
+    def refine_llm(text, schema, system):
+        if getattr(schema, "__name__", "") == "Verdicts":
+            n = text.count("\n") + 1
+            return schema(verdicts=[
+                {"index": i, "entailed": True, "corrected_predicate": None, "reason": "ok"}
+                for i in range(n)
+            ])
+        return fake_llm(text, schema, system)
+
+    # refine holds its own _make_llm reference (module-level import)
+    monkeypatch.setattr("docgraph_pro.refine._make_llm", lambda s: refine_llm)
     application = api.create_app(settings)
     with TestClient(application) as client:
         mets = client.get(f"/documents/{doc_id}/metrics").json()
@@ -627,8 +639,32 @@ def test_metrics_and_refine_api(conn, settings, docs, embedder, fake_llm, monkey
         r = client.post(f"/documents/{doc_id}/refine")
         assert r.status_code == 200
         assert r.json()["status"] == "started" and r.json()["run_id"]
+        # fire-and-forget: wait for the background refine to finish so its
+        # pooled connection is returned before teardown truncates the store
+        import time
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            if any(m["kind"] == "refine" for m in db.doc_metrics(conn, doc_id)):
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail("background refine did not finish within 15s")
         page = client.get("/dashboard")
         assert "Accuracy metrics" in page.text and "refine-btn" in page.text
+
+
+def test_pool_rolls_back_on_system_exit(conn, settings):
+    """A connection returned after SystemExit must hold no locks (regression:
+    an open transaction left behind blocked every later TRUNCATE forever)."""
+    with pytest.raises(SystemExit):
+        with db.connection(settings) as c:
+            c.execute("SELECT 1 FROM pro_documents LIMIT 1")
+            raise SystemExit("boom")
+    conn.execute("SET lock_timeout = '3s'")
+    try:
+        db.truncate_all(conn)  # raises LockNotAvailable if the pool leaked a lock
+    finally:
+        conn.execute("SET lock_timeout = '0'")
 
 
 def test_tiered_regex_skips_llm(conn, settings, embedder, tmp_path):

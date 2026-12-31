@@ -464,7 +464,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         emb=embedder,
                         emit=lambda stage, d=None, p=None, **kw: emitter.emit(stage, d, p, **kw),
                     )
-            except Exception as e:
+            except (Exception, SystemExit) as e:
                 emitter.emit("refine_failed", doc_id, reason=str(e))
 
         asyncio.create_task(run_in_threadpool(work))

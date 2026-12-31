@@ -503,7 +503,10 @@ class Pool:
         try:
             yield conn
             conn.rollback()
-        except Exception:
+        except BaseException:
+            # SystemExit/GeneratorExit included: a connection must never go back
+            # to the pool with an open transaction — its locks would block
+            # TRUNCATE/migrate indefinitely (no deadlock detection: holder idle).
             conn.rollback()
             raise
         finally:

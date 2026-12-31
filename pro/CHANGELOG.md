@@ -244,5 +244,18 @@
   are audit-logged only (append-only store). Compose passes `DOCGRAPH_SP_*` to the
   dashboard and ships an optional `sharepoint-watch` service; the image installs
   the extra.
+- Fixed a connection-pool lock leak that hung pro-ci at the 6-hour timeout on
+  every run since the cascade pass: `Pool.connection()` rolled back only on
+  `Exception`, so a `SystemExit` (the domain-error idiom) inside a checkout
+  returned the connection to the pool with its transaction still open. The
+  fire-and-forget `POST /documents/{id}/refine` hit this when its background
+  thread ran after the store was truncated (`refine_document` raises
+  `SystemExit` for a missing document): the orphan held ACCESS SHARE locks and
+  every later `TRUNCATE`/migrate blocked forever (no deadlock detection — the
+  holder is idle). The pool now rolls back on `BaseException`; the refine
+  worker catches `SystemExit` and emits `refine_failed`; the refine API test
+  patches `refine._make_llm` (module-level import, unreachable by the pipeline
+  patch) and waits for the background work. Regression test:
+  `test_pool_rolls_back_on_system_exit`.
 - Tests: 9 pure unit + Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.
