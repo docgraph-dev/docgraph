@@ -298,7 +298,8 @@ def test_failed_and_skipped_events(conn, settings, docs, embedder, fake_llm, tmp
     assert all(r.status == "skipped" for r in again)
 
     boom = tmp_path / "boom.md"
-    boom.write_text("Title: BOOM\nEffective from: 2026-01-01\nBOOM text\n", encoding="utf-8")
+    # unstructured head: metadata must go through the (exploding) LLM
+    boom.write_text("BOOM prose with no title line.\n", encoding="utf-8")
 
     def exploding_llm(text, schema, system):
         if "BOOM" in text:
@@ -418,7 +419,7 @@ def test_worker_end_to_end(conn, settings, docs, embedder, fake_llm, monkeypatch
     assert conn.execute("SELECT count(*) FROM pro_workers").fetchone()[0] == 1
 
 
-def test_worker_retry_then_dead_letter(conn, settings, docs, embedder, monkeypatch):
+def test_worker_retry_then_dead_letter(conn, settings, embedder, tmp_path, monkeypatch):
     from docgraph_pro import queue
     from docgraph_pro.worker import run_worker
 
@@ -428,7 +429,10 @@ def test_worker_retry_then_dead_letter(conn, settings, docs, embedder, monkeypat
         raise RuntimeError("always fails")
 
     monkeypatch.setattr("docgraph_pro.worker._make_llm", lambda s: boom)
-    queue.enqueue([str(docs[0])], settings)
+    # unstructured head so the failing LLM is hit at the metadata stage
+    plain = tmp_path / "plain.md"
+    plain.write_text("Just prose, no structured head.\n", encoding="utf-8")
+    queue.enqueue([str(plain)], settings)
     for _ in range(3):
         conn.execute("UPDATE pro_queue SET retry_after = NULL WHERE status = 'queued'")
         conn.commit()
@@ -776,3 +780,107 @@ def test_mcp_server_tools(settings, monkeypatch):
         "entities", "pagerank", "communities", "shortest_path", "neighborhood",
         "documents", "audit",
     } <= names
+
+
+def test_regex_metadata_skips_llm(conn, settings, embedder, tmp_path):
+    from docgraph_pro.events import EventEmitter
+
+    doc = tmp_path / "article.md"
+    doc.write_text(
+        "# Remnant Cholesterol in Young Adulthood\n\n"
+        "Journal: Circulation · 2023\nDOI: 10.1161/CIRCIMAGING.123.015589\n"
+        "PMCID: PMC10659242\n\n## Abstract\n"
+        "All permanent staff are entitled to 25 days of annual leave per leave year.\n",
+        encoding="utf-8",
+    )
+
+    def llm(text, schema, system):
+        from docgraph.models import DocMeta
+        if schema is DocMeta:
+            raise AssertionError("structured head must not need the metadata LLM")
+        from docgraph.models import ChunkExtraction
+        return ChunkExtraction()
+
+    reports = ingest_paths([str(doc)], settings, embedder=embedder, llm=llm,
+                           events=EventEmitter(settings))
+    assert reports[0].status == "ingested"
+    row = conn.execute(
+        "SELECT title, doc_type, meta->>'reference' FROM pro_documents WHERE id=%s",
+        (reports[0].doc_id,),
+    ).fetchone()
+    assert row[0] == "Remnant Cholesterol in Young Adulthood"
+    assert row[1] == "article" and row[2] == "10.1161/CIRCIMAGING.123.015589"
+    evs = conn.execute(
+        "SELECT detail->>'source' FROM pro_events WHERE stage='metadata' AND doc_id=%s",
+        (reports[0].doc_id,),
+    ).fetchall()
+    assert ("regex",) in evs
+
+
+def test_parallel_verify_on_ingest(conn, settings, embedder, tmp_path):
+    from dataclasses import replace
+
+    from docgraph.models import ChunkExtraction, DocMeta, Entity, Relation
+
+    docs = []
+    for i in (1, 2):
+        d = tmp_path / f"pol{i}.md"
+        d.write_text(
+            f"Title: Policy {i}\nEffective from: 2026-0{i}-01\n"
+            "All permanent staff are entitled to 25 days of annual leave per leave year.\n",
+            encoding="utf-8",
+        )
+        docs.append(str(d))
+
+    def llm(text, schema, system):
+        if schema is DocMeta:
+            return DocMeta(title="Policy", doc_type="policy")
+        if getattr(schema, "__name__", "") == "Verdicts":
+            n = text.count("\n") + 1
+            return schema(verdicts=[
+                {"index": j, "entailed": True, "corrected_predicate": None, "reason": "ok"}
+                for j in range(n)
+            ])
+        return ChunkExtraction(
+            entities=[Entity(name="Staff", type="Concept")],
+            relations=[Relation(
+                subject="Staff", predicate="entitled_to", object="25 days annual leave",
+                evidence="All permanent staff are entitled to 25 days of annual leave per leave year.",
+            )],
+        )
+
+    from docgraph_pro.events import EventEmitter
+
+    s = replace(settings, verify_on_ingest=True)
+    reports = ingest_paths(docs, s, embedder=embedder, llm=llm,
+                           events=EventEmitter(s))
+    assert all(r.status == "ingested" and r.facts for r in reports)
+    for r in reports:
+        kinds = [m["kind"] for m in db.doc_metrics(conn, r.doc_id)]
+        assert "verify" in kinds  # parallel verify recorded metrics per doc
+        evs = conn.execute(
+            "SELECT count(*) FROM pro_events WHERE stage='verified' AND doc_id=%s",
+            (r.doc_id,),
+        ).fetchone()[0]
+        assert evs == 1
+
+
+def test_claim_prefers_simple(conn, settings, tmp_path):
+    from docgraph_pro import queue
+
+    small = tmp_path / "small.md"
+    small.write_text("Title: Small\nEffective from: 2026-01-01\nShort policy.\n",
+                     encoding="utf-8")
+    bigs = []
+    for i in (1, 2):
+        b = tmp_path / f"big{i}.md"
+        b.write_text(f"Title: Big {i}\nEffective from: 2026-01-01\n" + "x" * 30_000,
+                     encoding="utf-8")
+        bigs.append(str(b))
+    queue.enqueue(bigs + [str(small)], settings)  # standard complexity enqueued first
+    items = queue.claim_batch(conn, "w-order-test", 2)
+    claimed = {it[2] for it in items}
+    assert str(small) in claimed  # simple jumps ahead of the two standard docs
+    assert len(claimed & set(bigs)) == 1
+    left = conn.execute("SELECT path FROM pro_queue WHERE status='queued'").fetchall()
+    assert len(left) == 1 and left[0][0] in bigs

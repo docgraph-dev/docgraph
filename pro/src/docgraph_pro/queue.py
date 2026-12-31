@@ -94,7 +94,9 @@ def claim_batch(conn, worker_id: str, batch: int) -> list[tuple]:
                 (status = 'queued' AND (retry_after IS NULL OR retry_after <= now()))
                 OR (status = 'claimed' AND claimed_at < now() - interval '15 minutes')
               )
-            ORDER BY priority DESC, id
+            ORDER BY priority DESC,
+                     CASE complexity WHEN 'simple' THEN 0 WHEN 'standard' THEN 1 ELSE 2 END,
+                     id
             LIMIT %s
             FOR UPDATE SKIP LOCKED
         )

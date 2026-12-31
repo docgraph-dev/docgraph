@@ -330,3 +330,44 @@ def test_metrics_multiset_and_combine():
     total = combine([rep, rep])
     assert (total.tp, total.fp) == (2, 2)
     assert total.precision == 0.5
+
+
+def test_regex_meta_policy_head():
+    from datetime import date
+
+    from docgraph_pro.pipeline import regex_meta
+
+    md = ("Title: Annual Leave Policy 2026\nEffective from: 2026-04-01\n"
+          "Supersedes: Annual Leave Policy 2025\nReference: HR-POL-014\n"
+          "All permanent staff are entitled to 27 days of annual leave.\n")
+    m = regex_meta(md)
+    assert m is not None
+    assert m.title == "Annual Leave Policy 2026" and m.doc_type == "policy"
+    assert m.effective_from == date(2026, 4, 1)
+    assert m.supersedes == ["Annual Leave Policy 2025"]
+    assert m.reference == "HR-POL-014"
+
+
+def test_regex_meta_article_head():
+    from docgraph_pro.pipeline import regex_meta
+
+    md = ("# Remnant Cholesterol in Young Adulthood\n\n"
+          "Journal: Circulation · 2023\nDOI: 10.1161/CIRCIMAGING.123.015589\n"
+          "Authors: XuXinghao, WangZhaoyan\nPMCID: PMC10659242\n\n## Abstract\n"
+          "Recent studies have shown things.\n")
+    m = regex_meta(md)
+    assert m is not None
+    assert m.title == "Remnant Cholesterol in Young Adulthood"
+    assert m.doc_type == "article" and m.effective_from is None
+    assert m.reference == "10.1161/CIRCIMAGING.123.015589"
+    assert m.authors == ["XuXinghao", "WangZhaoyan"]
+
+
+def test_regex_meta_escalates_ambiguous():
+    from docgraph_pro.pipeline import regex_meta
+
+    assert regex_meta("Title: Prose\nThe committee reviewed the proposal.\n") is None
+    assert regex_meta("No title at all, just prose.\n") is None
+    # ISO date without an explicit effective cue -> the LLM decides
+    assert regex_meta("Title: Report\nSome date 2026-01-01 in text.\n") is None
+    assert regex_meta("Title: Bad\nEffective from: 2026-13-99\n") is None

@@ -13,10 +13,12 @@ Speed design:
 import hashlib
 import json
 import os
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 
 from docgraph import extract
@@ -92,6 +94,63 @@ def pro_parse(path: str) -> tuple[str, str]:
                 format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=opts)}
             )
         return _converter.convert(str(p)).document.export_to_markdown(), sha
+
+
+_TITLE_LINE = re.compile(r"^Title:\s*(.+)$", re.M | re.I)
+_H1 = re.compile(r"^#\s+(.+)$", re.M)
+_EFFECTIVE = re.compile(r"^Effective(?:\s+from|\s+date)?\s*:\s*(\d{4}-\d{2}-\d{2})\s*$", re.M | re.I)
+_EFFECTIVE_TO = re.compile(r"^Effective(?:\s+to|\s+until)\s*:\s*(\d{4}-\d{2}-\d{2})\s*$", re.M | re.I)
+_SUPERSEDES = re.compile(r"^Supersedes:\s*(.+)$", re.M | re.I)
+_REFERENCE = re.compile(r"^Reference:\s*(.+)$", re.M | re.I)
+_AUTHORS = re.compile(r"^Authors?:\s*(.+)$", re.M | re.I)
+_DOI = re.compile(r"\b10\.\d{4,9}/\S+")
+_PMC = re.compile(r"\bPMC\d+\b")
+_ISO_DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
+
+
+def regex_meta(md: str) -> DocMeta | None:
+    """Deterministic metadata for explicitly structured heads: policy-style docs
+    (Title + Effective-from lines) and articles (H1 + DOI/PMCID). Returns None when
+    the head is ambiguous so the LLM fallback decides — never guesses dates."""
+    head = md[:2000]
+    t = _TITLE_LINE.search(head) or _H1.search(head)
+    if not t:
+        return None
+    title = t.group(1).strip()
+    if not title or len(title) > 300:
+        return None
+    eff = _EFFECTIVE.search(head)
+    doi = _DOI.search(head)
+    pmc = _PMC.search(head)
+    if not (eff or doi or pmc):
+        return None  # no explicit cue: prose stays with the LLM
+    eff_date = eff_to = None
+    if eff:
+        try:
+            eff_date = date.fromisoformat(eff.group(1))
+        except ValueError:
+            return None
+        to = _EFFECTIVE_TO.search(head)
+        if to:
+            try:
+                eff_to = date.fromisoformat(to.group(1))
+            except ValueError:
+                pass
+    elif _ISO_DATE.search(head):
+        return None  # dates present without an effective cue: the LLM decides
+    sup = _SUPERSEDES.search(head)
+    ref = _REFERENCE.search(head)
+    authors = _AUTHORS.search(head)
+    return DocMeta(
+        title=title,
+        doc_type="policy" if eff else "article",
+        reference=(ref.group(1).strip() if ref else
+                   doi.group(0) if doi else pmc.group(0) if pmc else None),
+        effective_from=eff_date,
+        effective_to=eff_to,
+        supersedes=[sup.group(1).strip()] if sup else [],
+        authors=[a.strip() for a in authors.group(1).split(",")] if authors else [],
+    )
 
 
 def _make_llm(settings: Settings, model: str | None = None):
@@ -311,20 +370,34 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
     with ThreadPoolExecutor(max_workers=settings.concurrency) as pool:
         note("metadata", 0, len(pending))
         meta_t0 = time.perf_counter()
-        meta_futs = {
-            doc_id: pool.submit(
-                _retry_llm,
-                llm,
-                md[:4000] + "\n[...]\n" + md[-2000:],
-                DocMeta,
-                "Extract document metadata. Use null when absent. Never guess dates.",
-            )
-            for _, md, _, doc_id in pending
-        }
+        metas: dict[str, DocMeta] = {}
+        meta_futs = {}
+        for _, md, _, doc_id in pending:
+            rm = regex_meta(md)
+            if rm is not None:
+                metas[doc_id] = rm  # structured head: no LLM round-trip needed
+            else:
+                meta_futs[doc_id] = pool.submit(
+                    _retry_llm,
+                    llm,
+                    md[:1500] + "\n[...]\n" + md[-500:],
+                    DocMeta,
+                    "Extract document metadata. Use null when absent. Never guess dates.",
+                )
         for _, _, _, doc_id in pending:
             emit("metadata", doc_id, path_by_doc[doc_id], started=True)
-        metas: dict[str, DocMeta] = {}
         for i, (p, md, sha, doc_id) in enumerate(pending, 1):
+            if doc_id in metas:
+                m = metas[doc_id]
+                db.record_stage_time(conn, doc_id, run_id, "metadata", 0.0)
+                emit(
+                    "metadata", doc_id, str(p),
+                    seconds=0.0, source="regex",
+                    title=m.title, doc_type=m.doc_type,
+                    effective_from=m.effective_from, supersedes=m.supersedes,
+                )
+                note("metadata", i, len(pending))
+                continue
             try:
                 metas[doc_id] = meta_futs[doc_id].result()
                 m = metas[doc_id]
@@ -514,22 +587,37 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
             emit("failed", doc_id, str(p), reason=str(e), stage_failed="write",
                  seconds=secs)
 
-    # Phase 1 self-correction: verify facts + detect contradictions (append-only)
+    # Phase 1 self-correction: verify facts + detect contradictions (append-only).
+    # Parallel across documents — each task owns a pooled connection (pg8000
+    # connections are not thread-safe); a verify failure never fails the ingest.
     if settings.verify_on_ingest:
         from . import selfcorrect
 
-        for r in reports:
-            if r.status != "ingested" or not r.facts:
-                continue
-            res = selfcorrect.verify_and_detect(conn, r.doc_id, llm, ontology, settings, run_id)
-            if res["verified_rate"] is not None:
-                db.record_doc_metrics(
-                    conn, r.doc_id, "verify", 0, 0, [], [], r.facts, ["judge"],
-                    verified_rate=res["verified_rate"],
-                )
-            conn.commit()
-            emit("verified", r.doc_id, r.path, verified_rate=res["verified_rate"],
-                 contradictions=len(res["contradictions"]))
+        targets = [r for r in reports if r.status == "ingested" and r.facts]
+
+        def verify_one(r):
+            with db.connection(settings) as vc:
+                res = selfcorrect.verify_and_detect(
+                    vc, r.doc_id, llm, ontology, settings, run_id)
+                if res["verified_rate"] is not None:
+                    db.record_doc_metrics(
+                        vc, r.doc_id, "verify", 0, 0, [], [], r.facts, ["judge"],
+                        verified_rate=res["verified_rate"],
+                    )
+                vc.commit()
+                return res
+
+        if targets:
+            with ThreadPoolExecutor(max_workers=settings.concurrency) as vpool:
+                vfuts = [(r, vpool.submit(verify_one, r)) for r in targets]
+                for r, fut in vfuts:
+                    try:
+                        res = fut.result()
+                    except Exception as e:
+                        emit("verify_error", r.doc_id, r.path, error=str(e))
+                        continue
+                    emit("verified", r.doc_id, r.path, verified_rate=res["verified_rate"],
+                         contradictions=len(res["contradictions"]))
     return reports
 
 
