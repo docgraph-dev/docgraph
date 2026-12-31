@@ -280,5 +280,16 @@
   `--cache-reuse 256`). Measured on the same 32 medical docs: **741 s → 290 s
   (2.6×)**; mixed-format fleet trial: CSV 0/5 → 2000/2000 + 900/900 kept,
   XLSX/PDF/HTML/DOCX now win on the cheap tier (e.g. arXiv PDF 1450 facts).
+- Per-document token cost attribution: every LLM call records the provider-reported
+  `usage` against the document + pipeline step (`cost.py`; contextvar binding carried
+  into pool threads explicitly). Append-only `pro_doc_usage` — one row per step +
+  model — flushed when the write/verify/refine phase commits; failed writes keep
+  their cost too. Steps: metadata, extract, big_extract, judge_gate, verify,
+  refine_extract, refine_verify, embed (endpoint embeddings only; the local CPU
+  embedder reports no tokens). Surfaces: `pro usage [doc_id]` (per-step breakdown,
+  or top-cost ranking without an id), REST `GET /documents/{id}/usage` + `GET /usage`,
+  a "Token cost" panel in the dashboard document drawer, and `tokens` in
+  done/verified events + ingest reports. Documents ingested before this pass have
+  no usage rows; cost accrues from new ingestions and refinements.
 - Tests: 9 pure unit + Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.

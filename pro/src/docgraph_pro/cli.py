@@ -85,7 +85,8 @@ def ingest(
     print(f"[dim]run {events.run_id} — watch live: docgraph pro serve-api → /dashboard[/]")
     for r in reports:
         if r.status == "ingested":
-            print(f"[bold]{r.doc_id}[/] {r.path}: {r.facts} facts ({r.seconds}s)")
+            print(f"[bold]{r.doc_id}[/] {r.path}: {r.facts} facts ({r.seconds}s"
+                  + (f", {r.tokens:,} tokens" if r.tokens else "") + ")")
         elif r.status == "skipped":
             print(f"[dim]{r.path}: skipped — {r.reason}[/]")
         else:
@@ -528,6 +529,41 @@ def metrics(
               f"anchor {r['anchor_strength']:.2f}"
               + (f" verified {r['verified_rate']:.2f}" if r['verified_rate'] is not None else "")
               + f" facts {r['facts_final']} ({', '.join(r['methods'])})")
+
+
+@app.command()
+def usage(
+    ctx: typer.Context,
+    doc_id: Optional[str] = typer.Argument(None, help="Document id; omit for the top-cost ranking"),
+    limit: int = typer.Option(20, "--limit", help="Rows in the top-cost ranking"),
+    as_json: bool = typer.Option(False, "--json"),
+):
+    """Per-document token cost: whole pipeline and per-step breakdown."""
+    from . import cost, db
+
+    with db.connection(_settings(ctx)) as conn:
+        data = cost.doc_usage(conn, doc_id) if doc_id else cost.top_usage(conn, limit)
+    if as_json:
+        print(jsonlib.dumps(data, indent=2))
+        return
+    if doc_id:
+        if not data["steps"]:
+            print("No token usage recorded for this document yet.")
+            return
+        print(f"[bold]{doc_id}[/] — {data['total_tokens']:,} tokens "
+              f"({data['prompt_tokens']:,} prompt + {data['completion_tokens']:,} completion) "
+              f"· {data['calls']} calls")
+        for s in data["steps"]:
+            print(f"  {s['step']:16s} {s['total_tokens']:>10,} tokens · "
+                  f"{s['calls']:>4} calls · {s['model'] or 'unknown model'}")
+    else:
+        if not data:
+            print("No token usage recorded yet.")
+            return
+        for r in data:
+            print(f"[bold]{r['doc_id']}[/] {r['title'] or r['path'] or ''}")
+            print(f"  {r['total_tokens']:,} tokens ({r['prompt_tokens']:,} prompt + "
+                  f"{r['completion_tokens']:,} completion) · {r['calls']} calls")
 
 
 @app.command()

@@ -18,7 +18,7 @@ from typing import Literal
 
 from pydantic import Field, create_model
 
-from . import chunking, db, evidence
+from . import chunking, cost, db, evidence
 from .config import Settings
 from .metrics import triple_key
 from .ontology import Ontology
@@ -128,21 +128,22 @@ def refine_document(
     extraction_methods = [m for m in methods if m in ("standard", "fine")]
     for method in extraction_methods:
         size = 6000 if method == "standard" else 3000
-        for ch in chunking.chunks(md, size=size):
-            x, nprop = _extract_chunk(llm, ch, doc_type or "document", ont)
-            proposed_total += nprop
-            for r in x.relations:
-                key = triple_key(r.subject, r.predicate, r.object, ont)
-                entry = union.setdefault(key, {
-                    "subject": r.subject, "predicate": r.predicate,
-                    "object": r.object, "evidence": r.evidence,
-                    "votes": 0, "methods": [], "entailed": None,
-                    "corrected_predicate": None,
-                })
-                entry["votes"] += 1
-                entry["methods"].append(method)
-                if len(r.evidence) > len(entry["evidence"]):
-                    entry["evidence"] = r.evidence
+        with cost.attribute(doc_id, "refine_extract"):
+            for ch in chunking.chunks(md, size=size):
+                x, nprop = _extract_chunk(llm, ch, doc_type or "document", ont)
+                proposed_total += nprop
+                for r in x.relations:
+                    key = triple_key(r.subject, r.predicate, r.object, ont)
+                    entry = union.setdefault(key, {
+                        "subject": r.subject, "predicate": r.predicate,
+                        "object": r.object, "evidence": r.evidence,
+                        "votes": 0, "methods": [], "entailed": None,
+                        "corrected_predicate": None,
+                    })
+                    entry["votes"] += 1
+                    entry["methods"].append(method)
+                    if len(r.evidence) > len(entry["evidence"]):
+                        entry["evidence"] = r.evidence
         if emit:
             emit("refine_method", doc_id, path, method=method, union=len(union))
 
@@ -155,7 +156,8 @@ def refine_document(
              "object": e["object"], "evidence": e["evidence"]}
             for i, e in enumerate(union.values())
         ]
-        verdicts = _judge(llm, ont, items)
+        with cost.attribute(doc_id, "refine_verify"):
+            verdicts = _judge(llm, ont, items)
         for i, e in enumerate(union.values()):
             v = verdicts.get(i)
             if v:
@@ -220,9 +222,10 @@ def refine_document(
                      object=e["object"], evidence=e["evidence"])
             for e in new_rels
         ])]
-        added, _, new_confs, new_anchors = _write_doc(
-            conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emit, md=md
-        )
+        with cost.attribute(doc_id, "embed"):
+            added, _, new_confs, new_anchors = _write_doc(
+                conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emit, md=md
+            )
 
     # 5) metrics
     final_confs = [conf for key, (fid, conf) in existing_keys.items() if key in final]
@@ -241,6 +244,7 @@ def refine_document(
         "doc_id": doc_id, "methods": list(methods), "confirmed": confirmed,
         "rejected": rejected, "added": added, "final": len(final),
     }, "refine")
+    usage = cost.flush(conn, doc_id)
     conn.commit()
     report = {
         "doc_id": doc_id, "methods": list(methods),
@@ -248,7 +252,7 @@ def refine_document(
         "rejected": rejected, "added": added, "facts_final": confirmed + added,
         "proposed": proposed_total, "union": len(union),
         "judged": judged, "entailed": entailed_count,
-        "metrics": metrics,
+        "metrics": metrics, "usage": usage,
     }
     if emit:
         emit("refine_done", doc_id, path,

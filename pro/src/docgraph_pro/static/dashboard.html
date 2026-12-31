@@ -992,7 +992,7 @@ async function openDrawer(docId) {
   const body = $("d-body");
   body.innerHTML = '<p class="stage">loading…</p>';
   $("drawer").classList.add("open");
-  let g = null, mets = null;
+  let g = null, mets = null, usage = null;
   try {
     const r = await fetch("/documents/" + encodeURIComponent(docId) + "/graph");
     if (r.ok) g = await r.json();
@@ -1001,6 +1001,10 @@ async function openDrawer(docId) {
     const mr = await fetch("/documents/" + encodeURIComponent(docId) + "/metrics");
     if (mr.ok) mets = await mr.json();
   } catch (_) { /* no metrics yet */ }
+  try {
+    const ur = await fetch("/documents/" + encodeURIComponent(docId) + "/usage");
+    if (ur.ok) usage = await ur.json();
+  } catch (_) { /* no usage yet */ }
   let html = "";
   if (d) {
     html += '<h3>Run status</h3><div class="meta">' +
@@ -1023,6 +1027,7 @@ async function openDrawer(docId) {
       "<span>supersedes</span><b>" + esc((m.supersedes || []).join(", ") || "—") + "</b>" +
       "<span>ingested</span><b>" + esc(fmtT(g.document.ingested_at)) + "</b></div>";
     html += metricsPanel(docId, mets);
+    html += usagePanel(usage);
     html += "<h3>Entities (" + g.entities.length + ")</h3><div class='ents'>" +
       (g.entities.map((e) => "<span class='ent'>" + esc(e.name) +
         " <small>" + esc(e.type) + "</small></span>").join("") || "<span class='stage'>none</span>") +
@@ -1047,6 +1052,7 @@ async function openDrawer(docId) {
   } else if (d && d.status !== "done") {
     html += "<p class='stage'>No graph yet — this document was " + esc(d.status) + ".</p>";
     html += metricsPanel(docId, mets);
+    html += usagePanel(usage);
   }
   body.innerHTML = html;
   const rb = document.getElementById("refine-btn");
@@ -1138,6 +1144,31 @@ function metricsPanel(docId, mets) {
         "</div>";
     }
   }
+  return h;
+}
+
+function usagePanel(u) {
+  let h = "<h3>Token cost</h3>";
+  if (!u || !u.steps || !u.steps.length)
+    return h + "<p class='stage'>No token usage recorded yet.</p>";
+  const fmtN = (n) => Number(n || 0).toLocaleString();
+  h += "<div class='meta' style='margin-bottom:8px'>" +
+    "<span>whole pipeline</span><b>" + fmtN(u.total_tokens) + " tokens</b>" +
+    "<span>prompt / completion</span><b>" + fmtN(u.prompt_tokens) + " / " +
+    fmtN(u.completion_tokens) + "</b>" +
+    "<span>calls</span><b>" + fmtN(u.calls) + "</b></div>";
+  h += "<div class='tablewrap'><table style='min-width:0'>" +
+    "<thead><tr><th>step</th><th>model</th><th>calls</th><th>prompt</th>" +
+    "<th>completion</th><th>total</th></tr></thead><tbody>";
+  for (const s of u.steps) {
+    h += "<tr style='cursor:default'><td class='doc'>" + esc(s.step) + "</td>" +
+      "<td class='stage'>" + esc(s.model || "—") + "</td>" +
+      "<td class='time'>" + fmtN(s.calls) + "</td>" +
+      "<td class='time'>" + fmtN(s.prompt_tokens) + "</td>" +
+      "<td class='time'>" + fmtN(s.completion_tokens) + "</td>" +
+      "<td class='time'><b>" + fmtN(s.total_tokens) + "</b></td></tr>";
+  }
+  h += "</tbody></table></div>";
   return h;
 }
 

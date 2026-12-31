@@ -11,6 +11,7 @@ import json
 import os
 from typing import Protocol
 
+from . import cost
 from .config import Settings
 
 
@@ -40,6 +41,7 @@ class EndpointEmbedder:
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         r = self._client.embeddings.create(model=self.model, input=texts)
+        cost.record(self.model, getattr(r, "usage", None))
         vecs = [d.embedding for d in r.data]
         if vecs:
             self.dim = len(vecs[0])

@@ -195,6 +195,20 @@ CREATE TABLE IF NOT EXISTS pro_stage_times (
 );
 CREATE INDEX IF NOT EXISTS idx_stage_times ON pro_stage_times (stage, at DESC);
 
+CREATE TABLE IF NOT EXISTS pro_doc_usage (
+    id BIGSERIAL PRIMARY KEY,
+    doc_id TEXT NOT NULL,
+    run_id TEXT,
+    step TEXT NOT NULL,
+    model TEXT,
+    prompt_tokens BIGINT NOT NULL DEFAULT 0,
+    completion_tokens BIGINT NOT NULL DEFAULT 0,
+    total_tokens BIGINT NOT NULL DEFAULT 0,
+    calls INT NOT NULL DEFAULT 0,
+    at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_doc_usage_doc ON pro_doc_usage (doc_id, id DESC);
+
 CREATE TABLE IF NOT EXISTS pro_feedback (
     id BIGSERIAL PRIMARY KEY,
     at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -650,7 +664,7 @@ def truncate_all(conn: Connection) -> None:
     conn.execute(
         "TRUNCATE pro_fact_vectors, pro_reviews, pro_audit, pro_embeddings, "
         "pro_aliases, pro_facts, pro_entities, pro_documents, pro_settings, pro_events, "
-        "pro_queue, pro_jobs, pro_workers, pro_doc_metrics, pro_stage_times, "
+        "pro_queue, pro_jobs, pro_workers, pro_doc_metrics, pro_stage_times, pro_doc_usage, "
         "pro_feedback, pro_contradictions, pro_learned_aliases, pro_examples, "
         "pro_evaluations, pro_champions, pro_routing, pro_ml_routing, "
         "pro_conf_calibration, pro_corroboration, pro_inferred, "

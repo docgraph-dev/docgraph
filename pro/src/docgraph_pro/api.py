@@ -15,7 +15,7 @@ from pydantic import BaseModel
 from sse_starlette.sse import EventSourceResponse
 from starlette.concurrency import run_in_threadpool
 
-from . import analytics, db, events, history, improve, search
+from . import analytics, cost, db, events, history, improve, search
 from .config import Settings
 from .embeddings import get_embedder
 from .events import EventEmitter
@@ -309,6 +309,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def doc_metrics(doc_id: str):
         with conn() as c:
             return db.doc_metrics(c, doc_id)
+
+    @app.get("/documents/{doc_id}/usage")
+    def doc_usage(doc_id: str):
+        with conn() as c:
+            return cost.doc_usage(c, doc_id)
+
+    @app.get("/usage")
+    def usage_top(limit: int = 50):
+        with conn() as c:
+            return cost.top_usage(c, limit)
 
     @app.get("/reprocessed")
     def reprocessed(limit: int = 100):

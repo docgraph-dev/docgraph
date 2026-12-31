@@ -24,7 +24,7 @@ from pathlib import Path
 from docgraph import extract
 from docgraph.models import ChunkExtraction, DocMeta
 
-from . import cascade, chunking, confidence, db, evidence, resolve, tiered
+from . import cascade, chunking, confidence, cost, db, evidence, resolve, tiered
 from .config import Settings
 from .embeddings import Embedder, embed_cached, get_embedder, text_sha
 from .events import EventEmitter
@@ -41,6 +41,7 @@ class IngestReport:
     facts: int = 0
     reason: str | None = None
     seconds: float = 0.0
+    tokens: int = 0
     errors: list[str] = field(default_factory=list)
 
 
@@ -207,6 +208,7 @@ def _make_llm(settings: Settings, model: str | None = None):
             response_format=schema,
             max_tokens=1536,
         )
+        cost.record(model, getattr(r, "usage", None))
         return r.choices[0].message.parsed
 
     return call
@@ -408,7 +410,7 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
                 metas[doc_id] = rm  # structured head: no LLM round-trip needed
             else:
                 meta_futs[doc_id] = pool.submit(
-                    _retry_llm,
+                    cost.bound(_retry_llm, doc_id, "metadata"),
                     llm,
                     md[:1500] + "\n[...]\n" + md[-500:],
                     DocMeta,
@@ -506,7 +508,8 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
         note("extract", 0, len(tasks))
         extract_t0 = time.perf_counter()
         chunk_futs = [
-            pool.submit(_extract_chunk, llm, ch, metas[d].doc_type, ontology,
+            pool.submit(cost.bound(_extract_chunk, d, "extract"), llm, ch,
+                        metas[d].doc_type, ontology,
                         learned, examples_for(metas[d].doc_type),
                         negatives_for(metas[d].doc_type)) for d, ch in tasks
         ]
@@ -545,9 +548,10 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
                 x = ChunkExtraction(
                     entities=[], relations=[r for xx in results[d] for r in xx.relations]
                 )
-                rate, esc = cascade.judge_gate(
-                    x, llm, ontology, settings.judge_sample, settings.big_threshold
-                )
+                with cost.attribute(d, "judge_gate"):
+                    rate, esc = cascade.judge_gate(
+                        x, llm, ontology, settings.judge_sample, settings.big_threshold
+                    )
                 tier_info[d]["verified_rate"] = rate
                 if esc:
                     big_meta[d] = rate
@@ -557,7 +561,8 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
             if big_tasks:
                 note("big_extract", 0, len(big_tasks))
                 big_futs = [
-                    pool.submit(_extract_chunk, big_llm, ch, metas[d].doc_type, ontology,
+                    pool.submit(cost.bound(_extract_chunk, d, "big_extract"), big_llm, ch,
+                                metas[d].doc_type, ontology,
                                 learned, examples_for(metas[d].doc_type),
                                 negatives_for(metas[d].doc_type))
                     for d, ch in big_tasks
@@ -584,9 +589,11 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
         xs = results[doc_id]
         emit("write", doc_id, str(p))
         try:
-            n, ent_new, confs, anchors = _write_doc(
-                conn, doc_id, sha, p, meta, xs, emb, settings, predicates, emit, md=md
-            )
+            # the only token-consuming call inside _write_doc is embedding
+            with cost.attribute(doc_id, "embed"):
+                n, ent_new, confs, anchors = _write_doc(
+                    conn, doc_id, sha, p, meta, xs, emb, settings, predicates, emit, md=md
+                )
             ti = tier_info.get(doc_id, {})
             metrics = db.record_doc_metrics(
                 conn, doc_id, "ingest", proposed_per_doc.get(doc_id, 0), n,
@@ -599,23 +606,30 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
             )
             secs = round(time.perf_counter() - t0, 3)
             db.record_stage_time(conn, doc_id, run_id, "write", secs)
+            usage = cost.flush(conn, doc_id, run_id)
             conn.commit()
             reports.append(
                 IngestReport(str(p), doc_id, "ingested", facts=n,
-                             seconds=secs, errors=chunk_errors.get(doc_id, []))
+                             seconds=secs, tokens=usage["total_tokens"],
+                             errors=chunk_errors.get(doc_id, []))
             )
             emit("done", doc_id, str(p), facts=n, entities_new=ent_new,
                  seconds=secs, chunk_errors=chunk_errors.get(doc_id, []),
                  extraction_tier=ti.get("extraction_tier", "llm"),
-                 escalated=ti.get("escalated", False), metrics=metrics)
+                 escalated=ti.get("escalated", False), metrics=metrics,
+                 tokens=usage["total_tokens"], token_steps=usage["steps"])
         except Exception as e:
             conn.rollback()
             secs = round(time.perf_counter() - t0, 3)
+            # keep the cost of the failed attempt even though the write rolled back
+            usage = cost.flush(conn, doc_id, run_id)
+            conn.commit()
             reports.append(
-                IngestReport(str(p), doc_id, "failed", reason=str(e), seconds=secs)
+                IngestReport(str(p), doc_id, "failed", reason=str(e), seconds=secs,
+                             tokens=usage["total_tokens"])
             )
             emit("failed", doc_id, str(p), reason=str(e), stage_failed="write",
-                 seconds=secs)
+                 seconds=secs, tokens=usage["total_tokens"])
 
     # Phase 1 self-correction: verify facts + detect contradictions (append-only).
     # Parallel across documents — each task owns a pooled connection (pg8000
@@ -627,14 +641,18 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
 
         def verify_one(r):
             with db.connection(settings) as vc:
-                res = selfcorrect.verify_and_detect(
-                    vc, r.doc_id, llm, ontology, settings, run_id)
+                with cost.attribute(r.doc_id, "verify"):
+                    res = selfcorrect.verify_and_detect(
+                        vc, r.doc_id, llm, ontology, settings, run_id)
                 if res["verified_rate"] is not None:
                     db.record_doc_metrics(
                         vc, r.doc_id, "verify", 0, 0, [], [], r.facts, ["judge"],
                         verified_rate=res["verified_rate"],
                     )
+                vusage = cost.flush(vc, r.doc_id, run_id)
                 vc.commit()
+                r.tokens += vusage["total_tokens"]
+                res["tokens"] = vusage["total_tokens"]
                 return res
 
         if targets:
@@ -647,7 +665,8 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
                         emit("verify_error", r.doc_id, r.path, error=str(e))
                         continue
                     emit("verified", r.doc_id, r.path, verified_rate=res["verified_rate"],
-                         contradictions=len(res["contradictions"]))
+                         contradictions=len(res["contradictions"]),
+                         tokens=res.get("tokens", 0))
     return reports
 
 
