@@ -310,5 +310,14 @@
   facts attach as attributes to the object entity, value-to-value rows stay stored
   but out of the graph. Dataset cell values remain facts (that is the table tier's
   job); they render as literals, not nodes.
+- Fragment-subject guard: live audit found 199 pronoun/stopword-only subjects
+  ('which' ×65, 'This', 'and neither') and 311 dangling-end truncations
+  ('For interpretation of the' ×36, 'Diabetes is one of the') among top-degree
+  graph nodes. `evidence.is_fragment` rejects function-word-only phrases and
+  clauses ending in a dangling article/preposition/conjunction, for subjects AND
+  objects, at the gate (all tiers); uppercase acronyms are exempt so WHO, HER,
+  NO and 'supravalvular AS' survive. Extraction prompt gains a complete-noun-phrase
+  rule (resolve pronouns or skip). Legacy noise quarantined via append-only
+  reviews + force re-ingest, same pass as the numeric cleanup.
 - Tests: 9 pure unit + Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.

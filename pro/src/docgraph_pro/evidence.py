@@ -14,6 +14,47 @@ MIN_COVERAGE = 0.5
 _HYPHEN_BREAK = re.compile(r"(\w)-\s+(\w)")
 _WS = re.compile(r"\s+")
 _TOKEN = re.compile(r"[a-z0-9]+")
+_WORD = re.compile(r"[A-Za-z0-9]+")
+
+# English function words: a subject/object made only of these is a pronoun or
+# sentence fragment, not an entity. Uppercase acronyms (WHO, HER, AS) are exempt.
+_STOPWORDS = frozenset("""
+i me my we us our you your he him his she her it its they them their this that
+these those who whom whose which what there here a an the some any each every
+either neither all both few many several such of in on at to for with by from as
+into onto upon about above below under over between among through during before
+after since until against without within along across behind beyond near off out
+up down and or but nor so yet because although though if when while whereas unless
+whether is are was were be been being am has have had having do does did doing
+will would shall should can could may might must not no than then also very just
+only own same too
+""".split())
+_DANGLING = frozenset("""
+the a an of in on at to for with by from as and or but nor into onto upon about
+above below under over between among through during before after since until
+against without within along across behind beyond than that which who whom whose
+what where when while because although though if unless whether is are was were
+be been being has have had will would shall should can could may might must do
+does did
+""".split())
+
+
+def _acronym(tok: str) -> bool:
+    return len(tok) >= 2 and tok.isupper()
+
+
+def is_fragment(text: str) -> bool:
+    """True for pronoun/stopword-only phrases and truncated clauses ending in a
+    dangling function word ('For interpretation of the', 'which', 'and neither').
+    Uppercase acronyms are entities, not function words (WHO, HER, 'valvular AS').
+    Bare values without letters are handled by the caller, not here."""
+    toks = _WORD.findall(text)
+    if not toks:
+        return True
+    lower = [t.lower() for t in toks]
+    if all(t in _STOPWORDS for t in lower) and not any(_acronym(t) for t in toks):
+        return True
+    return lower[-1] in _DANGLING and not _acronym(toks[-1])
 
 
 def norm(text: str) -> str:
@@ -56,6 +97,8 @@ def passes_gate(subject: str, object_: str, evidence: str, chunk_norm: str) -> b
     # bare numbers (citation markers, percentages, float cells) are values, not
     # entities — a subject must contain at least one letter
     if not any(c.isalpha() for c in subject):
+        return False
+    if is_fragment(subject) or is_fragment(object_):
         return False
     ev_norm = norm(evidence)
     # A markdown table row is a complete structured claim even when short
