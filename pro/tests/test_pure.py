@@ -380,4 +380,38 @@ def test_csv_native_parse(tmp_path):
     csv.write_text("country,year,value\nFrance,2020,42\n", encoding="utf-8")
     assert collect_paths([str(csv)], False) == [csv]
     md, sha = pro_parse(str(csv))
-    assert "France,2020,42" in md and len(sha) == 64
+    assert "| France | 2020 | 42 |" in md and len(sha) == 64
+    assert md.splitlines()[0] == "| country | year | value |"
+
+
+def test_table_extract_and_gate():
+    from docgraph_pro import evidence, tiered
+
+    md = ("| country | year | deaths |\n| --- | --- | --- |\n"
+          "| France | 2020 | 42 |\n| Germany | 2020 | 51 |\n"
+          "| Spain | 2021 | 33 |\n")
+    x, proposed = tiered.table_extract(md)
+    assert proposed == 6 and len(x.relations) == 6
+    r = x.relations[0]
+    assert (r.subject, r.predicate, r.object) == ("France", "year", "2020")
+    assert r.evidence == "| France | 2020 | 42 |"
+    nch = evidence.norm(md)
+    assert all(evidence.passes_gate(r.subject, r.object, r.evidence, nch)
+               for r in x.relations)
+    # narrow row passes the scoped table-row rule; short prose still fails
+    assert evidence.passes_gate("France", "42", "| France | 42 |",
+                                evidence.norm("| France | 42 |"))
+    assert not evidence.passes_gate("France", "42", "France 42",
+                                    evidence.norm("France 42"))
+    res = tiered.assess(x, proposed, md)
+    assert res.accepted and res.score >= 0.7
+
+
+def test_table_extract_skips_junk():
+    from docgraph_pro import tiered
+
+    md = ("|  | year |\n| --- | --- |\n|  | 2020 |\n"
+          "| France |  |\n| Germany | 2021 |\n")
+    x, proposed = tiered.table_extract(md)
+    assert proposed == 1  # empty subject/cells skipped
+    assert x.relations[0].subject == "Germany"

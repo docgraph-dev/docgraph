@@ -154,6 +154,9 @@ SYSTEM_PROMPT = (
     "from the text that mentions both the subject and the object. "
     "Do NOT extract bibliographic metadata (DOIs, article IDs, journal names, "
     "author lists, page numbers) as entities or relations — that is document metadata. "
+    "For bullet lists or slide content, quote the bullet verbatim as evidence and "
+    "extract only claims fully asserted in it — skip questions, agenda items, and "
+    "footer/handle/copyright lines. "
     "Use the provided predicate vocabulary. "
     'Example: "All permanent staff are entitled to 25 days of annual leave." -> '
     '{{"subject": "Staff", "predicate": "entitled_to", '

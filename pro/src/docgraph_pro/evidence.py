@@ -54,9 +54,14 @@ def locate(md: str, evidence: str) -> tuple[int | None, str | None]:
 
 def passes_gate(subject: str, object_: str, evidence: str, chunk_norm: str) -> bool:
     ev_norm = norm(evidence)
-    if len(evidence.strip()) < MIN_EVIDENCE_CHARS:
+    # A markdown table row is a complete structured claim even when short
+    # ("| France | 2020 | 42 |"); coverage + numeric anchoring stay strict.
+    is_row = ev_norm.startswith("|")
+    min_chars = 12 if is_row else MIN_EVIDENCE_CHARS
+    min_words = 3 if is_row else MIN_EVIDENCE_WORDS
+    if len(evidence.strip()) < min_chars:
         return False
-    if len(ev_norm.split()) < MIN_EVIDENCE_WORDS:
+    if len(ev_norm.split()) < min_words:
         return False
     if ev_norm not in chunk_norm:
         return False

@@ -59,6 +59,50 @@ PATTERNS = [
 ]
 
 _SENT_SPLIT = re.compile(r"(?<=[.!?])\s+")
+_TABLE_ROW = re.compile(r"^\s*\|.+\|\s*$")
+_TABLE_SEP = re.compile(r"^[\s|:-]+$")
+
+
+def _cells(line: str) -> list[str]:
+    return [c.strip() for c in line.strip().strip("|").split("|")]
+
+
+def table_extract(md: str, max_relations: int = 2000) -> tuple[ChunkExtraction, int]:
+    """Deterministic row->relations from markdown tables: subject = row label
+    (first cell), predicate = column header, object = cell value; evidence is
+    the verbatim row, so the gate passes by construction. Header/separator rows
+    and empty cells are skipped."""
+    relations: list[Relation] = []
+    entities: dict[str, Entity] = {}
+    proposed = 0
+    headers: list[str] | None = None
+    for ln in md.split("\n"):
+        if not _TABLE_ROW.match(ln):
+            headers = None
+            continue
+        cells = _cells(ln)
+        if all(not c or _TABLE_SEP.match(c) for c in cells):
+            continue
+        if headers is None:
+            headers = cells
+            continue
+        if len(cells) < 2 or not cells[0]:
+            continue
+        subj = cells[0][:120]
+        for h, val in zip(headers[1:], cells[1:]):
+            if not h or not val or len(val) > 200:
+                continue
+            pred = re.sub(r"[^a-z0-9_]", "", re.sub(r"\s+", "_", h.strip().lower()))[:60]
+            if not pred:
+                continue
+            if proposed >= max_relations:
+                return ChunkExtraction(entities=list(entities.values()),
+                                       relations=relations), proposed
+            proposed += 1
+            relations.append(Relation(subject=subj, predicate=pred,
+                                      object=val, evidence=ln.strip()))
+            entities.setdefault(subj, Entity(name=subj, type=predicate_type(pred, "subject")))
+    return ChunkExtraction(entities=list(entities.values()), relations=relations), proposed
 
 
 @dataclass
@@ -95,6 +139,11 @@ def regex_extract(md: str) -> tuple[ChunkExtraction, int]:
             ev = sent if sent.endswith((".", "!", "?")) else sent + "."
             relations.append(Relation(subject=subj, predicate=pred, object=obj, evidence=ev))
             entities.setdefault(subj, Entity(name=subj, type=predicate_type(pred, "subject")))
+    tx, tp = table_extract(md)
+    relations.extend(tx.relations)
+    for e in tx.entities:
+        entities.setdefault(e.name, e)
+    proposed += tp
     return ChunkExtraction(entities=list(entities.values()), relations=relations), proposed
 
 

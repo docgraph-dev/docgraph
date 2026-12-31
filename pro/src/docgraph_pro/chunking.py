@@ -75,7 +75,7 @@ def _overlap_tail(chunk: str, overlap: int) -> str:
     return tail.strip()
 
 
-def chunks(md: str, size: int = 6000, overlap: int = 400) -> list[str]:
+def chunks(md: str, size: int = 12000, overlap: int = 200) -> list[str]:
     out: list[str] = []
     cur = ""
 

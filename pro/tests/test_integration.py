@@ -884,3 +884,34 @@ def test_claim_prefers_simple(conn, settings, tmp_path):
     assert len(claimed & set(bigs)) == 1
     left = conn.execute("SELECT path FROM pro_queue WHERE status='queued'").fetchall()
     assert len(left) == 1 and left[0][0] in bigs
+
+
+def test_csv_table_tier_skips_llm(conn, settings, embedder, tmp_path):
+    from dataclasses import replace
+
+    from docgraph.models import DocMeta
+    from docgraph_pro import db
+
+    csv = tmp_path / "deaths.csv"
+    csv.write_text(
+        "country,year,deaths\nFrance,2020,42\nGermany,2020,51\n"
+        "Spain,2021,33\nItaly,2021,29\n",
+        encoding="utf-8",
+    )
+
+    def meta_only(text, schema, system):
+        if schema is DocMeta:
+            return DocMeta(title="Deaths dataset", doc_type="dataset")
+        raise AssertionError("table tier must extract CSV without the LLM")
+
+    reports = ingest_paths([str(csv)], replace(settings, tiered=True),
+                           embedder=embedder, llm=meta_only)
+    assert reports[0].status == "ingested" and reports[0].facts >= 6
+    m = db.doc_metrics(conn, reports[0].doc_id)[0]
+    assert m["extraction_tier"] == "regex" and m["escalated"] is False
+    rows = conn.execute(
+        "SELECT subject, predicate, object FROM pro_facts WHERE doc_id=%s ORDER BY id",
+        (reports[0].doc_id,),
+    ).fetchall()
+    assert ("France", "year", "2020") in rows
+    assert ("Germany", "deaths", "51") in rows

@@ -63,14 +63,41 @@ _converter = None
 _converter_lock = threading.Lock()
 
 
+def _csv_to_md(text: str, max_rows: int = 1000) -> str:
+    """CSV -> markdown table so the table tier and atomic-table chunking apply."""
+    import csv
+    import io
+    try:
+        dialect = csv.Sniffer().sniff(text[:4096], delimiters=",;\t")
+    except csv.Error:
+        dialect = csv.excel
+    rows = [r for r in csv.reader(io.StringIO(text), dialect)
+            if any(c.strip() for c in r)]
+    if not rows:
+        return text
+    width = max(len(r) for r in rows[: max_rows + 1])
+
+    def fmt(r):
+        cells = [c.strip().replace("|", "\\|") for c in r] + [""] * (width - len(r))
+        return "| " + " | ".join(cells) + " |"
+
+    out = [fmt(rows[0]), "|" + "|".join([" --- "] * width) + "|"]
+    out += [fmt(r) for r in rows[1: max_rows + 1]]
+    if len(rows) - 1 > max_rows:
+        out.append(f"\n_(truncated: {len(rows) - 1 - max_rows} further rows)_")
+    return "\n".join(out)
+
+
 def pro_parse(path: str) -> tuple[str, str]:
     """Like core parse, but the docling converter (and its ML models) is cached
     per process and conversions are serialized — core rebuilds the converter
     per file, which reloads layout models on every document."""
     p = Path(path)
     sha = hashlib.sha256(p.read_bytes()).hexdigest()
-    if p.suffix.lower() in {".md", ".txt", ".csv"}:
+    if p.suffix.lower() in {".md", ".txt"}:
         return p.read_text(encoding="utf-8", errors="replace"), sha
+    if p.suffix.lower() == ".csv":
+        return _csv_to_md(p.read_text(encoding="utf-8", errors="replace")), sha
     global _converter
     with _converter_lock:
         if _converter is None:
@@ -93,7 +120,10 @@ def pro_parse(path: str) -> tuple[str, str]:
             _converter = DocumentConverter(
                 format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=opts)}
             )
-        return _converter.convert(str(p)).document.export_to_markdown(), sha
+        md = _converter.convert(str(p)).document.export_to_markdown()
+        if p.suffix.lower() == ".pptx":
+            md = re.sub(r"^<!-- image -->\s*$", "", md, flags=re.M)
+        return md, sha
 
 
 _TITLE_LINE = re.compile(r"^Title:\s*(.+)$", re.M | re.I)
