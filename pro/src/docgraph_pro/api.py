@@ -263,6 +263,44 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                label=label or "browser upload")
         return {"saved": len(saved), **result}
 
+    @app.get("/sharepoint/sources")
+    def sharepoint_sources():
+        with conn() as c:
+            return db.sharepoint_sources(c)
+
+    @app.post("/sharepoint/sources")
+    def sharepoint_add(body: dict):
+        required = ("name", "site_url")
+        if not all(body.get(k) for k in required):
+            raise HTTPException(400, "name and site_url are required")
+        with conn() as c:
+            sid = db.add_sharepoint_source(
+                c, body["name"], body.get("backend", "online"), body["site_url"],
+                body.get("drive_id", ""), body.get("library", ""), body.get("folder", ""))
+        return {"id": sid, "name": body["name"]}
+
+    @app.post("/sharepoint/sync")
+    def sharepoint_sync(body: dict):
+        from . import sharepoint
+
+        settings = app.state.settings
+        creds = sharepoint.credentials_from_env()
+        name = body.get("name", "")
+        full = bool(body.get("full", False))
+        results = []
+        with conn() as c:
+            sources = db.sharepoint_sources(c)
+            targets = [s for s in sources if (body.get("all") or s["name"] == name)
+                       and s["enabled"]]
+            if not targets:
+                raise HTTPException(404, "no matching enabled source")
+            for s in targets:
+                cfg = sharepoint.SourceConfig(
+                    name=s["name"], backend=s["backend"], site_url=s["site_url"],
+                    drive_id=s["drive_id"], library=s["library"], folder=s["folder"], **creds)
+                results.append(sharepoint.sync_source(c, settings, cfg, full=full))
+        return results
+
     @app.get("/runs/{run_id}/events")
     def run_ev(run_id: str):
         return events.run_events(app.state.settings, run_id)

@@ -72,6 +72,11 @@ services:
       DOCGRAPH_PRO_DSN: postgresql://docgraph:docgraph@db:5432/docgraph
       DOCGRAPH_PRO_EMBED_PROVIDER: local
       DOCGRAPH_PRO_UPLOAD_DIR: /data/uploads
+      # SharePoint app-only credentials (Azure AD app registration); unset = disabled
+      DOCGRAPH_SP_TENANT_ID: ${DOCGRAPH_SP_TENANT_ID:-}
+      DOCGRAPH_SP_CLIENT_ID: ${DOCGRAPH_SP_CLIENT_ID:-}
+      DOCGRAPH_SP_CLIENT_SECRET: ${DOCGRAPH_SP_CLIENT_SECRET:-}
+      DOCGRAPH_SP_TOKEN: ${DOCGRAPH_SP_TOKEN:-}
     volumes:
       - hf_cache:/root/.cache/huggingface
       - uploads:/data/uploads
@@ -108,6 +113,23 @@ services:
     command: ["docgraph-pro", "worker", "--concurrency", "4", "--batch", "8"]
     deploy:
       replicas: 2
+
+  # Optional: scheduled incremental SharePoint sync (set DOCGRAPH_SP_* first).
+  # sharepoint-watch:
+  #   image: docgraph-pro:latest
+  #   environment:
+  #     DOCGRAPH_PRO_DSN: postgresql://docgraph:docgraph@db:5432/docgraph
+  #     DOCGRAPH_PRO_UPLOAD_DIR: /data/uploads
+  #     DOCGRAPH_SP_TENANT_ID: ${DOCGRAPH_SP_TENANT_ID:-}
+  #     DOCGRAPH_SP_CLIENT_ID: ${DOCGRAPH_SP_CLIENT_ID:-}
+  #     DOCGRAPH_SP_CLIENT_SECRET: ${DOCGRAPH_SP_CLIENT_SECRET:-}
+  #     DOCGRAPH_SP_TOKEN: ${DOCGRAPH_SP_TOKEN:-}
+  #   volumes:
+  #     - uploads:/data/uploads
+  #   depends_on:
+  #     db:
+  #       condition: service_healthy
+  #   command: ["docgraph-pro", "sharepoint-watch", "--interval", "3600"]
 
 volumes:
   docgraph_pro_pg:

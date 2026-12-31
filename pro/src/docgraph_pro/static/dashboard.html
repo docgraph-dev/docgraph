@@ -485,6 +485,33 @@
       </div>
     </div>
     <div class="tablewrap" style="margin-top:16px">
+      <div class="controls">
+        <span class="stage" style="font-weight:600">SharePoint sources</span>
+        <span class="pager"><button id="sp-refresh">Refresh</button><button id="sp-sync-all" class="act run">Sync all</button></span>
+      </div>
+      <table>
+        <caption>Connected SharePoint libraries — sync downloads documents into the queue (incremental)</caption>
+        <thead><tr><th>Name</th><th>Backend</th><th>Site / library</th><th>Last sync</th><th>Action</th></tr></thead>
+        <tbody id="sp-rows"></tbody>
+      </table>
+      <div class="empty" id="sp-empty">No SharePoint sources yet — add one below.</div>
+      <div class="up-card" style="border-top:1px solid var(--line)">
+        <h3>Add a SharePoint source</h3>
+        <p class="hint">App credentials come from the server env (DOCGRAPH_SP_TENANT_ID / CLIENT_ID / CLIENT_SECRET). Register the site/library/folder to sync.</p>
+        <div class="up-grid">
+          <div class="field"><label for="sp-name">Name</label><input type="text" id="sp-name" placeholder="policy-library"></div>
+          <div class="field"><label for="sp-backend">Backend</label>
+            <select id="sp-backend"><option value="online">SharePoint Online (Graph)</option><option value="onprem">On-Premises (REST)</option></select></div>
+          <div class="field"><label for="sp-site">Site URL</label><input type="text" id="sp-site" placeholder="https://contoso.sharepoint.com/sites/policy"></div>
+          <div class="field"><label for="sp-library">Drive ID / library</label><input type="text" id="sp-library" placeholder="Documents (or Graph drive id)"></div>
+          <div class="field"><label for="sp-folder">Folder (optional)</label><input type="text" id="sp-folder" placeholder="Policies/2026"></div>
+        </div>
+        <button class="btn-primary" id="sp-add">Add source</button>
+        <div id="sp-result"></div>
+      </div>
+    </div>
+
+    <div class="tablewrap" style="margin-top:16px">
       <table>
         <caption>Queue status</caption>
         <thead><tr><th>Queued</th><th>In flight</th><th>Done</th><th>Dead-letter</th><th>Workers</th></tr></thead>
@@ -1662,7 +1689,7 @@ function showPage(name) {
   $("topbar-title").textContent = t;
   $("topbar-sub").textContent = d;
   if (name === "graph" && !gNodes.length) loadGraph(null);
-  if (name === "upload") pollUploadQueue();
+  if (name === "upload") { pollUploadQueue(); pollSharePoint(); }
 }
 document.querySelectorAll("#sidebar a.nav").forEach((a) => {
   a.addEventListener("click", () => showPage(a.dataset.nav));
@@ -1736,6 +1763,69 @@ async function pollUploadQueue() {
     $("u-workers").textContent = (s.workers || []).length;
   } catch (_) { /* best-effort */ }
 }
+async function pollSharePoint() {
+  try {
+    const r = await fetch("/sharepoint/sources"); if (!r.ok) return;
+    const rows = await r.json();
+    const tb = $("sp-rows"); tb.innerHTML = "";
+    $("sp-empty").hidden = rows.length > 0;
+    for (const s of rows) {
+      const tr = document.createElement("tr");
+      const loc = esc(s.site_url) +
+        (s.drive_id ? " / " + esc(s.drive_id) : s.library ? " / " + esc(s.library) : "") +
+        (s.folder ? " / " + esc(s.folder) : "");
+      tr.innerHTML =
+        "<td><div class='doc'>" + esc(s.name) + "</div></td>" +
+        "<td><span class='badge " + (s.backend === "online" ? "running" : "done") + "'>" + esc(s.backend) + "</span></td>" +
+        "<td><span class='path'>" + loc + "</span></td>" +
+        "<td class='time'>" + esc(s.last_status || "never") + "</td>" +
+        "<td><button class='act run'>Sync</button> <button class='act'>Full</button></td>";
+      const [sync, full] = tr.querySelectorAll("button");
+      const doSync = async (isFull, btn) => {
+        btn.disabled = true; const old = btn.textContent; btn.textContent = "syncing…";
+        try {
+          const rr = await fetch("/sharepoint/sync", { method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name: s.name, full: isFull }) });
+          const j = await rr.json();
+          if (!rr.ok) throw new Error(j.detail || "sync failed");
+          btn.textContent = "done ✓"; pollSharePoint(); pollUploadQueue();
+        } catch (e) { btn.textContent = "error"; btn.title = e.message; }
+        setTimeout(() => { btn.disabled = false; btn.textContent = old; }, 1500);
+      };
+      sync.addEventListener("click", () => doSync(false, sync));
+      full.addEventListener("click", () => doSync(true, full));
+      tb.appendChild(tr);
+    }
+  } catch (_) { /* best-effort */ }
+}
+$("sp-refresh").addEventListener("click", pollSharePoint);
+$("sp-sync-all").addEventListener("click", async () => {
+  const b = $("sp-sync-all"); b.disabled = true; b.textContent = "syncing…";
+  try { await fetch("/sharepoint/sync", { method: "POST",
+    headers: { "Content-Type": "application/json" }, body: JSON.stringify({ all: true }) });
+    pollSharePoint(); pollUploadQueue(); } catch (_) {}
+  b.disabled = false; b.textContent = "Sync all";
+});
+$("sp-add").addEventListener("click", async () => {
+  const res = $("sp-result");
+  const body = { name: $("sp-name").value.trim(), backend: $("sp-backend").value,
+    site_url: $("sp-site").value.trim(), library: $("sp-library").value.trim(),
+    folder: $("sp-folder").value.trim() };
+  if (!body.name || !body.site_url) { res.className = "up-result err";
+    res.textContent = "Name and site URL are required."; return; }
+  if (body.backend === "online") { body.drive_id = body.library; body.library = ""; }
+  try {
+    const r = await fetch("/sharepoint/sources", { method: "POST",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.detail || "add failed");
+    res.className = "up-result"; res.textContent = "Added source '" + j.name + "'.";
+    $("sp-name").value = ""; $("sp-site").value = ""; $("sp-library").value = ""; $("sp-folder").value = "";
+    pollSharePoint();
+  } catch (e) { res.className = "up-result err"; res.textContent = "Add failed: " + e.message; }
+});
+
 $("rq-strategy").addEventListener("change", () => pollImprove());
 
 $("doc-search").addEventListener("input", (e) => { docFilter = e.target.value; docPage = 0; renderRows(); });

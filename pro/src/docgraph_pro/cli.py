@@ -997,6 +997,100 @@ def auto_improve(ctx: typer.Context,
         _time.sleep(interval)
 
 
+@app.command(name="sharepoint-add")
+def sharepoint_add(ctx: typer.Context, name: str = typer.Option(..., "--name"),
+                   site_url: str = typer.Option(..., "--site-url"),
+                   backend: str = typer.Option("online", "--backend", help="online | onprem"),
+                   drive_id: str = typer.Option("", "--drive-id"),
+                   library: str = typer.Option("", "--library"),
+                   folder: str = typer.Option("", "--folder")):
+    """Register a SharePoint source (site/library/folder). Credentials come from
+    DOCGRAPH_SP_TENANT_ID / CLIENT_ID / CLIENT_SECRET (or DOCGRAPH_SP_TOKEN)."""
+    from . import db
+
+    with db.connection(_settings(ctx)) as conn:
+        sid = db.add_sharepoint_source(conn, name, backend, site_url, drive_id, library, folder)
+    print(f"registered SharePoint source '{name}' (#{sid}, {backend})")
+
+
+@app.command(name="sharepoint-sources")
+def sharepoint_sources(ctx: typer.Context, as_json: bool = typer.Option(False, "--json")):
+    """List configured SharePoint sources and their last sync."""
+    from . import db
+
+    with db.connection(_settings(ctx)) as conn:
+        rows = db.sharepoint_sources(conn)
+    if as_json:
+        print(jsonlib.dumps(rows, indent=2))
+        return
+    for r in rows:
+        loc = r["drive_id"] or r["library"]
+        print(f"{r['name']:16s} {r['backend']:7s} {r['site_url']}  {loc}/{r['folder']}  "
+              f"last: {r['last_status'] or 'never'}")
+    print(f"{len(rows)} source(s)")
+
+
+@app.command(name="sharepoint-sync")
+def sharepoint_sync(ctx: typer.Context, name: str = typer.Option("", "--name"),
+                    all_sources: bool = typer.Option(False, "--all"),
+                    full: bool = typer.Option(False, "--full"),
+                    as_json: bool = typer.Option(False, "--json")):
+    """Sync documents from SharePoint source(s) into the ingestion queue."""
+    from . import db, sharepoint
+
+    settings = _settings(ctx)
+    creds = sharepoint.credentials_from_env()
+    results = []
+    with db.connection(settings) as conn:
+        sources = db.sharepoint_sources(conn)
+        targets = [s for s in sources if (all_sources or s["name"] == name) and s["enabled"]]
+        if not targets:
+            raise typer.BadParameter("no matching enabled source (use --name or --all)")
+        for s in targets:
+            cfg = sharepoint.SourceConfig(
+                name=s["name"], backend=s["backend"], site_url=s["site_url"],
+                drive_id=s["drive_id"], library=s["library"], folder=s["folder"], **creds)
+            results.append(sharepoint.sync_source(conn, settings, cfg, full=full))
+    if as_json:
+        print(jsonlib.dumps(results, indent=2))
+        return
+    for r in results:
+        print(f"{r['source']}: downloaded {r['downloaded']}, enqueued {r['enqueued']} "
+              f"({r['duplicates']} dup, {r['already_ingested']} known)")
+
+
+@app.command(name="sharepoint-watch")
+def sharepoint_watch(ctx: typer.Context,
+                     interval: int = typer.Option(3600, "--interval", help="seconds between syncs"),
+                     cycles: int = typer.Option(0, "--cycles", help="stop after N cycles (0 = forever)")):
+    """Scheduled incremental sync of all enabled SharePoint sources."""
+    import time as _time
+
+    from . import db, sharepoint
+
+    settings = _settings(ctx)
+    creds = sharepoint.credentials_from_env()
+    n = 0
+    while True:
+        with db.connection(settings) as conn:
+            for s in db.sharepoint_sources(conn):
+                if not s["enabled"]:
+                    continue
+                cfg = sharepoint.SourceConfig(
+                    name=s["name"], backend=s["backend"], site_url=s["site_url"],
+                    drive_id=s["drive_id"], library=s["library"], folder=s["folder"], **creds)
+                try:
+                    r = sharepoint.sync_source(conn, settings, cfg)
+                    print(f"[{s['name']}] downloaded {r['downloaded']}, enqueued {r['enqueued']}",
+                          flush=True)
+                except Exception as e:  # noqa: BLE001 - keep the watch loop alive
+                    print(f"[{s['name']}] sync error: {e}", flush=True)
+        n += 1
+        if cycles and n >= cycles:
+            break
+        _time.sleep(interval)
+
+
 @app.command()
 def bench(
     ctx: typer.Context,

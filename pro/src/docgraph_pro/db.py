@@ -335,6 +335,21 @@ CREATE TABLE IF NOT EXISTS pro_calibration_model (
     accuracy REAL,
     trained_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+CREATE TABLE IF NOT EXISTS pro_sharepoint_sources (
+    id BIGSERIAL PRIMARY KEY,
+    name TEXT UNIQUE NOT NULL,
+    backend TEXT NOT NULL DEFAULT 'online',
+    site_url TEXT NOT NULL,
+    drive_id TEXT NOT NULL DEFAULT '',
+    library TEXT NOT NULL DEFAULT '',
+    folder TEXT NOT NULL DEFAULT '',
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    delta_token TEXT,
+    last_sync TIMESTAMPTZ,
+    last_status TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 """
 
 # Effective status at known_at: latest review wins, else the fact's own status.
@@ -636,7 +651,8 @@ def truncate_all(conn: Connection) -> None:
         "pro_feedback, pro_contradictions, pro_learned_aliases, pro_examples, "
         "pro_evaluations, pro_champions, pro_routing, pro_ml_routing, "
         "pro_conf_calibration, pro_corroboration, pro_inferred, "
-        "pro_negative_examples, pro_calibration_model RESTART IDENTITY CASCADE"
+        "pro_negative_examples, pro_calibration_model, "
+        "pro_sharepoint_sources RESTART IDENTITY CASCADE"
     )
     conn.commit()
     from . import analytics  # lazy: analytics imports db
@@ -961,3 +977,27 @@ def corroboration_list(conn, limit: int = 100) -> list[dict]:
     ).fetchall()
     return [{"fact_id": fid, "subject": s, "predicate": p, "object": o, "sources": n}
             for fid, s, p, o, n in rows]
+
+
+def add_sharepoint_source(conn, name, backend, site_url, drive_id="", library="",
+                          folder="") -> int:
+    row = conn.execute(
+        "INSERT INTO pro_sharepoint_sources(name, backend, site_url, drive_id, library, folder) "
+        "VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT (name) DO UPDATE SET "
+        "backend=EXCLUDED.backend, site_url=EXCLUDED.site_url, drive_id=EXCLUDED.drive_id, "
+        "library=EXCLUDED.library, folder=EXCLUDED.folder RETURNING id",
+        (name, backend, site_url, drive_id, library, folder),
+    ).fetchone()
+    conn.commit()
+    return row[0]
+
+
+def sharepoint_sources(conn) -> list[dict]:
+    rows = conn.execute(
+        "SELECT id, name, backend, site_url, drive_id, library, folder, enabled, "
+        "last_sync, last_status FROM pro_sharepoint_sources ORDER BY name"
+    ).fetchall()
+    return [{"id": i, "name": n, "backend": b, "site_url": u, "drive_id": d,
+             "library": lib, "folder": f, "enabled": en,
+             "last_sync": ls.isoformat() if ls else None, "last_status": st}
+            for i, n, b, u, d, lib, f, en, ls, st in rows]

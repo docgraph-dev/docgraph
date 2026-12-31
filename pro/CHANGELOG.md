@@ -229,5 +229,20 @@
   and a **server/shared folder path** input enqueues recursively via `/enqueue`.
   New `uploads_dir` setting (`DOCGRAPH_PRO_UPLOAD_DIR`); compose mounts a shared
   `uploads` volume in the dashboard and workers so uploaded files are processable.
+- SharePoint ingestion (`[sharepoint]` extra, httpx): sync **SharePoint Online**
+  (Microsoft Graph) and **On-Premises** (REST) document libraries into the queue.
+  Azure AD app-only auth via direct OAuth POST (no msal); credentials from
+  `DOCGRAPH_SP_TENANT_ID / CLIENT_ID / CLIENT_SECRET` (or a supplied
+  `DOCGRAPH_SP_TOKEN`). New `pro_sharepoint_sources` registry (site/drive/library/
+  folder, enabled flag, delta token, last sync). Online syncs are incremental via
+  the Graph delta query with folder scoping and preserved relative paths; expired
+  tokens (410) fall back to a full enumeration; unchanged files (size + mtime) skip
+  re-download; 401s refresh the token once. CLI `sharepoint-add / -sources / -sync
+  / -watch`, REST `GET/POST /sharepoint/sources` + `POST /sharepoint/sync`, and an
+  Upload-page panel (add source, per-source Sync/Full, Sync all). Downloads land in
+  `<uploads_dir>/sharepoint/<name>/` and enqueue with sha256 dedupe; remote deletes
+  are audit-logged only (append-only store). Compose passes `DOCGRAPH_SP_*` to the
+  dashboard and ships an optional `sharepoint-watch` service; the image installs
+  the extra.
 - Tests: 9 pure unit + Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.

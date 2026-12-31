@@ -109,6 +109,38 @@ extraction → resolution → append-only facts. Queue workers accept mixed-form
 batches; Excel sheets become markdown tables, slides become per-slide text.
 Legacy binary formats (`.doc`, `.ppt`, `.xls`) are not supported — save as OOXML.
 
+## SharePoint ingestion
+
+Sync document libraries from **SharePoint Online** (Microsoft Graph) or
+**SharePoint On-Premises** (REST) straight into the ingestion queue — the
+`[sharepoint]` extra (httpx):
+
+    uv pip install -e "./pro[sharepoint]"     # container images include it
+
+Auth is Azure AD **app-only** (client credentials): register an app with Graph
+`Sites.Read.All` (Online) or an ACS low-trust app principal at the site collection
+(On-Prem), then export the credentials — they never touch the database:
+
+    export DOCGRAPH_SP_TENANT_ID=... DOCGRAPH_SP_CLIENT_ID=... DOCGRAPH_SP_CLIENT_SECRET=...
+
+Register sources and sync (CLI, REST API, or the dashboard's Upload page):
+
+    docgraph-pro sharepoint-add --name policies --site-url https://contoso.sharepoint.com/sites/policy --folder Policies/2026
+    docgraph-pro sharepoint-add --name archive --backend onprem --site-url https://sp.corp/sites/hr --library "Shared Documents"
+    docgraph-pro sharepoint-sync --name policies        # incremental
+    docgraph-pro sharepoint-sync --all --full           # full re-list + re-enqueue
+    docgraph-pro sharepoint-watch --interval 3600       # scheduled incremental sync
+
+Online syncs are **incremental** via the Graph delta query (the delta token is
+stored per source; an expired token falls back to a full enumeration). Files keep
+their library folder structure under `<uploads_dir>/sharepoint/<name>/`, unchanged
+files (size + mtime) are not re-downloaded, and sha256 dedupe skips known documents
+at enqueue. Remote deletions are recorded in the audit log only — the fact store is
+append-only. REST endpoints: `GET/POST /sharepoint/sources`, `POST /sharepoint/sync`
+(`{"name": ...}` or `{"all": true}`, optional `"full": true`). In compose, the
+`DOCGRAPH_SP_*` vars pass through to the dashboard; an optional `sharepoint-watch`
+service is included (commented) for scheduled syncs.
+
 ## Extraction accuracy
 
 - **Ontology-constrained**: the predicate vocabulary (from `.docgraph/ontology.yaml`,
@@ -391,6 +423,10 @@ configured for core (`DOCGRAPH_BASE_URL` / `DOCGRAPH_API_KEY`, model
 | `DOCGRAPH_PRO_JUDGE_SAMPLE` | `6` | facts sampled for the small→big judge gate |
 | `DOCGRAPH_PRO_VERIFY` | `1` | verification stage on ingest (self-correction) |
 | `DOCGRAPH_PRO_VERIFY_SAMPLE` | `8` | facts sampled for ingest verification |
+| `DOCGRAPH_SP_TENANT_ID` | _(empty)_ | Azure AD tenant for SharePoint app-only auth |
+| `DOCGRAPH_SP_CLIENT_ID` | _(empty)_ | app registration client id |
+| `DOCGRAPH_SP_CLIENT_SECRET` | _(empty)_ | app registration client secret |
+| `DOCGRAPH_SP_TOKEN` | _(empty)_ | supplied bearer token (skips token acquisition) |
 
 Workers also read the core endpoint vars: `DOCGRAPH_BASE_URL`, `DOCGRAPH_MODEL`,
 `DOCGRAPH_API_KEY` (any OpenAI-compatible server — vLLM, llama-server, Ollama, Azure).
