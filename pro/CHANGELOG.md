@@ -257,5 +257,17 @@
   patches `refine._make_llm` (module-level import, unreachable by the pipeline
   patch) and waits for the background work. Regression test:
   `test_pool_rolls_back_on_system_exit`.
+- Ingestion speed pass (parse/metadata/extraction pipeline): **regex-first
+  metadata** — structured heads (policy `Title:` + `Effective from:` lines,
+  article H1 + DOI/PMCID) are parsed deterministically and skip the metadata
+  LLM entirely (`regex_meta`, `source: "regex"` metadata events); ambiguous
+  heads still go to the LLM with a smaller prompt (head 1500 + tail 500 chars,
+  was 4000 + 2000). **Parallel ingest verification** — the judge/contradiction/
+  corroboration phase runs across documents on the thread pool with per-doc
+  pooled connections instead of sequentially; a verify failure emits
+  `verify_error` and never fails the ingestion. **Complexity-aware claiming** —
+  `claim_batch` orders simple < standard < dense so cheap regex-tier documents
+  batch together instead of waiting behind multi-chunk LLM documents (the old
+  batch barrier made 0.1 s documents wait ~400 s for their batch's slowest).
 - Tests: 9 pure unit + Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.
