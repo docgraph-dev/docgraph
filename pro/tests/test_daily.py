@@ -135,7 +135,7 @@ def test_reports_api_and_export(conn, settings, docs, embedder, fake_llm, monkey
     from docgraph_pro.events import EventEmitter
 
     ingest_paths([str(docs[0])], settings, embedder=embedder, events=EventEmitter(settings))
-    monkeypatch.setattr(api, "get_embedder", lambda s: FakeEmbedder())
+    monkeypatch.setattr(api, "get_embedder", lambda s, c=None: FakeEmbedder())
     app = api.create_app(settings)
     with TestClient(app) as client:
         data = client.get("/metrics/daily?days=7").json()
@@ -156,8 +156,8 @@ def test_worker_refreshes_daily(conn, settings, docs, embedder, fake_llm, monkey
     from docgraph_pro import queue
     from docgraph_pro.worker import run_worker
 
-    monkeypatch.setattr("docgraph_pro.worker.get_embedder", lambda s: embedder)
-    monkeypatch.setattr("docgraph_pro.worker._make_llm", lambda s: fake_llm)
+    monkeypatch.setattr("docgraph_pro.worker.get_embedder", lambda s, c=None: embedder)
+    monkeypatch.setattr("docgraph_pro.worker._make_llm", lambda s, **kw: fake_llm)
     queue.enqueue([str(docs[0])], settings)
     run_worker(settings, worker_id="w-daily", batch=10, once=True)
     today = conn.execute("SELECT current_date").fetchone()[0]
@@ -172,7 +172,7 @@ def test_auth_flow(conn, settings, docs, embedder, fake_llm, monkeypatch):
 
     from docgraph_pro import api
 
-    monkeypatch.setattr(api, "get_embedder", lambda s: FakeEmbedder())
+    monkeypatch.setattr(api, "get_embedder", lambda s, c=None: FakeEmbedder())
     secured = replace(settings, dashboard_password="s3cret")
     app = api.create_app(secured)
     with TestClient(app) as client:
@@ -208,7 +208,7 @@ def test_auth_disabled_is_open(conn, settings, monkeypatch):
 
     from docgraph_pro import api
 
-    monkeypatch.setattr(api, "get_embedder", lambda s: FakeEmbedder())
+    monkeypatch.setattr(api, "get_embedder", lambda s, c=None: FakeEmbedder())
     app = api.create_app(settings)  # dashboard_password empty
     with TestClient(app) as client:
         assert client.get("/dashboard").status_code == 200

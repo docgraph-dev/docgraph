@@ -93,8 +93,8 @@ def test_version_update_supersedes_and_time_travels(conn, settings, policy, embe
 def test_worker_version_flow(conn, settings, policy, embedder, fake_llm, monkeypatch):
     from docgraph_pro.worker import run_worker
 
-    monkeypatch.setattr("docgraph_pro.worker.get_embedder", lambda s: embedder)
-    monkeypatch.setattr("docgraph_pro.worker._make_llm", lambda s: fake_llm)
+    monkeypatch.setattr("docgraph_pro.worker.get_embedder", lambda s, c=None: embedder)
+    monkeypatch.setattr("docgraph_pro.worker._make_llm", lambda s, **kw: fake_llm)
     queue.enqueue([str(policy)], settings)
     run_worker(settings, worker_id="w-ver", batch=10, once=True)
     policy.write_text(V2, encoding="utf-8")
@@ -188,7 +188,7 @@ def test_webhook_receiver(conn, settings, monkeypatch):
 
     from docgraph_pro import api
 
-    monkeypatch.setattr(api, "get_embedder", lambda s: FakeEmbedder())
+    monkeypatch.setattr(api, "get_embedder", lambda s, c=None: FakeEmbedder())
     db.add_sharepoint_source(conn, "whsp", "online", "https://x/sites/a")
     conn.execute(
         "UPDATE pro_sharepoint_sources SET client_state = 'secret-state' WHERE name = 'whsp'"
@@ -230,7 +230,7 @@ def test_versions_api(conn, settings, policy, embedder, fake_llm, monkeypatch):
     ingest_paths([str(policy)], settings, embedder=embedder)
     policy.write_text(V2, encoding="utf-8")
     r2 = ingest_paths([str(policy)], settings, embedder=embedder)
-    monkeypatch.setattr(api, "get_embedder", lambda s: FakeEmbedder())
+    monkeypatch.setattr(api, "get_embedder", lambda s, c=None: FakeEmbedder())
     with TestClient(api.create_app(settings)) as client:
         data = client.get(f"/documents/{r2[0].doc_id}/versions").json()
         assert [v["version"] for v in data["versions"]] == [1, 2]

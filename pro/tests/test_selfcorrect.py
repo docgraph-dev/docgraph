@@ -195,7 +195,7 @@ def test_selfcorrect_api(conn, settings, doc, embedder, monkeypatch):
     conn.commit()
     db.detect_contradictions(conn)
     conn.commit()
-    monkeypatch.setattr(api, "get_embedder", lambda s: FakeEmbedder())
+    monkeypatch.setattr(api, "get_embedder", lambda s, c=None: FakeEmbedder())
     app = api.create_app(settings)
     with TestClient(app) as client:
         assert client.get("/contradictions").json()

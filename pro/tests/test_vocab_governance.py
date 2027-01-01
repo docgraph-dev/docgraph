@@ -126,7 +126,7 @@ def test_governance_api(conn, settings, vocab_file, monkeypatch):
     from conftest import FakeEmbedder
     from docgraph_pro import api
 
-    monkeypatch.setattr(api, "get_embedder", lambda s: FakeEmbedder())
+    monkeypatch.setattr(api, "get_embedder", lambda s, c=None: FakeEmbedder())
     with TestClient(api.create_app(settings)) as client:
         with open(vocab_file(V1), "rb") as f:
             r1 = client.post("/vocabularies", files={"file": ("v.csv", f, "text/csv")},

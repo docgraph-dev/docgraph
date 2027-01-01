@@ -168,7 +168,7 @@ def test_pipeline_cascade_big_model_gate(conn, settings, embedder, tmp_path, mon
                                ])
 
     monkeypatch.setattr("docgraph_pro.pipeline._make_llm",
-                        lambda settings, model=None: big_llm)
+                        lambda settings, model=None, **kw: big_llm)
     s = replace(settings, cascade=True, cascade_ml=False, big_model="big-test",
                 big_threshold=0.7, judge_sample=6)
     reports = ingest_paths([str(doc)], s, embedder=embedder, llm=small_llm)

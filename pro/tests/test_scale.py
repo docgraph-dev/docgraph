@@ -77,7 +77,7 @@ def test_documents_and_entities_pagination(conn, settings, monkeypatch):
             "INSERT INTO pro_entities(canonical, type) VALUES (%s,'Concept')", (f"ent{i}",)
         )
     conn.commit()
-    monkeypatch.setattr(api, "get_embedder", lambda s: FakeEmbedder())
+    monkeypatch.setattr(api, "get_embedder", lambda s, c=None: FakeEmbedder())
     with TestClient(api.create_app(settings)) as client:
         assert len(client.get("/documents?limit=2").json()) == 2
         assert len(client.get("/documents?limit=2&offset=4").json()) == 1
@@ -163,7 +163,7 @@ def test_cas_upload_shards_by_sha(conn, settings, tmp_path, monkeypatch):
     from conftest import FakeEmbedder
     from docgraph_pro import api
 
-    monkeypatch.setattr(api, "get_embedder", lambda s: FakeEmbedder())
+    monkeypatch.setattr(api, "get_embedder", lambda s, c=None: FakeEmbedder())
     s = replace(settings, storage="cas", uploads_dir=str(tmp_path / "uploads"))
     body = b"Title: T\nEffective from: 2025-01-01\nBody.\n"
     with TestClient(api.create_app(s)) as client:

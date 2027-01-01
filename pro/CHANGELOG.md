@@ -464,5 +464,17 @@
   records via built-in usage data, confidentiality, 90-day warranty, IP
   indemnity, 12-months-fees liability cap, England & Wales law, Order Form
   template. Counsel review recommended before first customer execution.
+- Model selection & admin configuration console: **model registry** (`pro_models`)
+  with manual registration + **discovery** from any OpenAI-compatible `/v1/models`
+  endpoint; API keys write-only/masked. **Per-purpose dropdowns** (extraction,
+  judge, big tier, embeddings) + **per-run model override** (dashboard upload/
+  enqueue dropdowns, `--model` CLI, REST `model` field → `pro_queue.model_override`).
+  **Full configuration console** (admin-only, audited): concurrency, batch,
+  cascade/big thresholds, verification enabled/sample/guard/consensus, cascade/ML
+  flags — stored in `pro_settings`, resolved per batch through a 30 s cache so
+  changes apply **live without restart** (env remains the fallback). Judge reuses
+  the run's model unless a distinct judge model is configured; embedder resolved
+  per batch/request with a process cache. CLI models/models-discover/config/
+  config-set; REST /models + /admin/models* + /admin/config.
 - Tests: 9 pure unit + Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.

@@ -49,6 +49,7 @@ def enqueue(
     vocab_name: str | None = None,
     vocab_mode: str | None = None,
     vocab_version: int | None = None,
+    model_override: str | None = None,
 ) -> dict:
     """Queue files for ingestion. Every file gets a stable source identity
     (source_uris override, else the normalized path) so a later content change
@@ -97,20 +98,21 @@ def enqueue(
                 continue
             rows = conn.execute(
                 "INSERT INTO pro_queue(job_id, path, sha256, doc_id, complexity, priority, "
-                "force, source_uri, source_modified, vocab_name, vocab_mode, vocab_version) "
-                "SELECT %s, p, s, d, c, %s, %s, u, m, %s, %s, %s "
+                "force, source_uri, source_modified, vocab_name, vocab_mode, vocab_version, "
+                "model_override) "
+                "SELECT %s, p, s, d, c, %s, %s, u, m, %s, %s, %s, %s "
                 "FROM unnest(%s::text[], %s::text[], %s::text[], %s::text[], "
                 "%s::text[], %s::timestamptz[]) AS t(p, s, d, c, u, m) "
                 "ON CONFLICT (sha256) DO UPDATE SET "
                 "job_id=EXCLUDED.job_id, path=EXCLUDED.path, force=EXCLUDED.force, "
                 "source_uri=EXCLUDED.source_uri, source_modified=EXCLUDED.source_modified, "
                 "vocab_name=EXCLUDED.vocab_name, vocab_mode=EXCLUDED.vocab_mode, "
-                "vocab_version=EXCLUDED.vocab_version, "
+                "vocab_version=EXCLUDED.vocab_version, model_override=EXCLUDED.model_override, "
                 "status='queued', attempts=0, retry_after=NULL, last_error=NULL, "
                 "claimed_by=NULL, claimed_at=NULL, finished_at=NULL "
                 "WHERE pro_queue.status <> 'claimed' AND EXCLUDED.force "
                 "RETURNING sha256",
-                (job_id, priority, force, vocab_name, vocab_mode, vocab_version,
+                (job_id, priority, force, vocab_name, vocab_mode, vocab_version, model_override,
                  [m[0] for m in uniq], [m[1] for m in uniq],
                  [m[2] for m in uniq], [m[3] for m in uniq],
                  [m[4] for m in uniq], [m[5] for m in uniq]),
@@ -148,7 +150,8 @@ def claim_batch(conn, worker_id: str, batch: int) -> list[tuple]:
             FOR UPDATE SKIP LOCKED
         )
         RETURNING id, job_id, path, sha256, doc_id, complexity, attempts, max_attempts,
-                  force, source_uri, source_modified, vocab_name, vocab_mode, vocab_version
+                  force, source_uri, source_modified, vocab_name, vocab_mode, vocab_version,
+                  model_override
         """,
         (worker_id, batch),
     ).fetchall()

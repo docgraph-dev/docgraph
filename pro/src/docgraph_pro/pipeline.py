@@ -198,19 +198,26 @@ def regex_meta(md: str) -> DocMeta | None:
     )
 
 
-def _make_llm(settings: Settings, model: str | None = None):
+def _make_llm(settings: Settings, model: str | None = None, llm_config=None):
     """Pro-owned extraction client: same env config as core, but with a real
     timeout so a hung model surfaces as a failed document instead of an
-    endless stage on the dashboard."""
+    endless stage on the dashboard. llm_config=(base_url, api_key, model_id)
+    from runtime_config overrides the env (admin console / per-run choice)."""
     from openai import OpenAI
 
+    if llm_config is not None:
+        base_url, api_key, cfg_model = llm_config
+    else:
+        base_url = os.getenv("DOCGRAPH_BASE_URL", "http://localhost:11434/v1")
+        api_key = os.getenv("DOCGRAPH_API_KEY", "ollama")
+        cfg_model = None
     client = OpenAI(
-        base_url=os.getenv("DOCGRAPH_BASE_URL", "http://localhost:11434/v1"),
-        api_key=os.getenv("DOCGRAPH_API_KEY", "ollama"),
+        base_url=base_url,
+        api_key=api_key,
         timeout=settings.llm_timeout,
         max_retries=0,
     )
-    model = model or os.getenv("DOCGRAPH_MODEL", "qwen3:14b")
+    model = model or cfg_model or os.getenv("DOCGRAPH_MODEL", "qwen3:14b")
 
     def call(text, schema, system):
         r = client.chat.completions.parse(
@@ -295,8 +302,8 @@ def ingest_paths(
     vocab_name: str | None = None,
     vocab_mode: str | None = None,
     vocab_version: int | None = None,
+    model_override: str | None = None,
 ) -> list[IngestReport]:
-    llm = llm or _make_llm(settings)
     files = collect_paths(paths, recursive)
     reports: list[IngestReport] = []
     started: dict[str, float] = {}
@@ -370,7 +377,13 @@ def ingest_paths(
         if not pending:
             return finish()
 
-        emb = embedder or get_embedder(settings)
+        from . import runtime_config
+
+        cfg = runtime_config.get_config(conn)
+        settings = runtime_config.effective_settings(settings, cfg)
+        llm = llm or _make_llm(settings, llm_config=runtime_config.resolve_llm(
+            conn, settings, "extraction", override=model_override))
+        emb = embedder or get_embedder(settings, conn)
         predicates = confidence.load_predicates()
         from . import vocab
 
@@ -579,9 +592,19 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
         for d in {d for _, _, _, d in llm_docs}:
             db.record_stage_time(conn, d, run_id, "extract", extract_secs)
 
-        # big-LLM tier: used only when the judge says small-LLM accuracy is poor
-        if settings.big_model:
-            big_llm = _make_llm(settings, model=settings.big_model)
+        # judge + big-LLM tiers: purpose-resolved models (admin console), with
+        # the big tier running only when the judge says small-LLM accuracy is poor
+        from . import runtime_config
+
+        # reuse the run's llm for judging unless a distinct judge model is
+        # configured (keeps injected/test llms and per-run overrides coherent)
+        judge_cfg = runtime_config.resolve_llm(conn, settings, "judge")
+        extract_cfg = runtime_config.resolve_llm(conn, settings, "extraction")
+        judge_llm = llm if judge_cfg == extract_cfg else _make_llm(
+            settings, llm_config=judge_cfg)
+        if settings.big_model or runtime_config.get_config(conn).get("model.big"):
+            big_llm = _make_llm(settings, llm_config=runtime_config.resolve_llm(
+                conn, settings, "big"))
             llm_ids = {d for _, _, _, d in llm_docs}
             big_meta: dict[str, float] = {}
             for d in llm_ids:
@@ -590,7 +613,7 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
                 )
                 with cost.attribute(d, "judge_gate"):
                     rate, esc = cascade.judge_gate(
-                        x, llm, ontology, settings.judge_sample, settings.big_threshold
+                        x, judge_llm, ontology, settings.judge_sample, settings.big_threshold
                     )
                 tier_info[d]["verified_rate"] = rate
                 if esc:
@@ -691,7 +714,7 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
             with db.connection(settings) as vc:
                 with cost.attribute(r.doc_id, "verify"):
                     res = selfcorrect.verify_and_detect(
-                        vc, r.doc_id, llm, ontology, settings, run_id)
+                        vc, r.doc_id, judge_llm, ontology, settings, run_id)
                 if res["verified_rate"] is not None:
                     db.record_doc_metrics(
                         vc, r.doc_id, "verify", 0, 0, [], [], r.facts, ["judge"],

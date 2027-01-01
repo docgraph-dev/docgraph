@@ -324,6 +324,27 @@ operational access).
 ISO weeks (volume, cost by step, quality, top-cost documents) with CSV/JSON export
 (`GET /reports/weekly`, `/reports/weekly/export`). Management lands on Reports by default.
 
+**Models & runtime configuration** — the admin console (Users & Roles page) manages
+a model registry and live settings, no restarts:
+
+- **Model registry**: register models manually or **discover** them from any
+  OpenAI-compatible endpoint (`/v1/models` — llama-server, vLLM, Ollama, OpenAI…).
+  API keys are stored write-only and never shown again (masked in listings).
+- **Per-purpose dropdowns**: extraction, judge/verification, big tier, embeddings —
+  pick any registered model; “env default” falls back to `DOCGRAPH_MODEL` etc.
+- **Per-run override**: choose a model when uploading/enqueuing (dashboard dropdown,
+  `--model` on `ingest`/`enqueue`, `model` in the REST bodies) — applies to that
+  run/job only.
+- **Live settings**: worker concurrency/batch, cascade + big-tier thresholds,
+  verification (enabled/sample/guard/consensus), feature flags (cascade, ML tier).
+  Workers pick changes up per batch (~30 s cache); every change is audited.
+
+CLI: `pro models`, `pro models-discover <base-url> [--api-key]`, `pro config`,
+`pro config-set <key> <value|null>`. REST: `GET /models` (all roles, masked),
+`GET/POST /admin/models`, `POST /admin/models/discover`,
+`POST /admin/models/{id}/enabled`, `DELETE /admin/models/{id}`,
+`GET/POST /admin/config` (admin only).
+
 ## Controlled vocabularies & reference graphs
 
 Users can load their own taxonomies and bring existing graphs — versioned, governed,
@@ -745,7 +766,8 @@ FastAPI (`docgraph pro serve-api`), the same surface the dashboard uses.
 | Group | Commands |
 |---|---|
 | Store | `migrate` · `reindex` · `bench` · `audit` · `prune` |
-| Ingest & scale | `ingest` · `enqueue` (`--force`, `--vocab`) · `worker` · `queue` · `corpus` |
+| Ingest & scale | `ingest` · `enqueue` (`--force`, `--vocab`, `--model`) · `worker` · `queue` · `corpus` |
+| Models & config | `models` · `models-discover` · `config` · `config-set` |
 | Query | `search` · `history` · `entities` · `analytics` · `export` · `versions` |
 | Governance | `correct` · `review` · `merge` · `aliases` · `alias-approve` · `alias-reject` |
 | Accuracy & cost | `evaluate` · `metrics` · `reprocessed` · `refine` · `usage` |

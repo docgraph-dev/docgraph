@@ -91,9 +91,15 @@ def refine_document(
 
     from . import vocab
 
+    from . import runtime_config
+
     ont = ontology or vocab.merge_ontology(conn, Ontology.load())
-    llm = llm or _make_llm(settings)
-    emb = emb or get_embedder(settings)
+    injected = llm is not None
+    llm = llm or _make_llm(settings, llm_config=runtime_config.resolve_llm(
+        conn, settings, "extraction"))
+    judge_llm = llm if injected else _make_llm(
+        settings, llm_config=runtime_config.resolve_llm(conn, settings, "judge"))
+    emb = emb or get_embedder(settings, conn)
     predicates = confidence.load_predicates()
 
     doc = conn.execute(
@@ -172,7 +178,7 @@ def refine_document(
             for i, e in enumerate(union.values())
         ]
         with cost.attribute(doc_id, "refine_verify"):
-            verdicts = _judge(llm, ont, items)
+            verdicts = _judge(judge_llm, ont, items)
         for i, e in enumerate(union.values()):
             v = verdicts.get(i)
             if v:

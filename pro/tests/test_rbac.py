@@ -22,7 +22,7 @@ def rbac_settings(settings):
 def app(rbac_settings, monkeypatch):
     from docgraph_pro import api
 
-    monkeypatch.setattr(api, "get_embedder", lambda s: FakeEmbedder())
+    monkeypatch.setattr(api, "get_embedder", lambda s, c=None: FakeEmbedder())
     return api.create_app(rbac_settings)
 
 
@@ -144,7 +144,7 @@ def test_open_mode_unchanged(conn, settings, monkeypatch):
 
     from docgraph_pro import api
 
-    monkeypatch.setattr(api, "get_embedder", lambda s: FakeEmbedder())
+    monkeypatch.setattr(api, "get_embedder", lambda s, c=None: FakeEmbedder())
     app = api.create_app(settings)  # no password, no users
     with TestClient(app) as client:
         assert client.get("/dashboard").status_code == 200

@@ -55,6 +55,7 @@ _WRITE_PERMS = [
     ("POST", re.compile(r"^/improve/cycle$"), "admin"),
     ("GET", re.compile(r"^/admin/"), "admin"),
     ("POST", re.compile(r"^/admin/"), "admin"),
+    ("DELETE", re.compile(r"^/admin/"), "admin"),
 ]
 
 
@@ -161,6 +162,7 @@ class IngestBody(BaseModel):
     paths: list[str]
     force: bool = False
     recursive: bool = False
+    model: str | None = None
 
 
 class PromoteBody(BaseModel):
@@ -299,6 +301,67 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         with conn() as c:
             return auth.reset_password(c, username, body.get("password", ""), actor="api")
 
+    @app.get("/models")
+    def models_available():
+        """Enabled models for selection dropdowns (all roles; keys masked)."""
+        from . import runtime_config
+
+        with conn() as c:
+            return runtime_config.list_models(c)
+
+    @app.get("/admin/models")
+    def admin_models():
+        from . import runtime_config
+
+        with conn() as c:
+            return runtime_config.list_models(c, include_disabled=True)
+
+    @app.post("/admin/models")
+    def admin_register_model(body: dict):
+        from . import runtime_config
+
+        with conn() as c:
+            return runtime_config.register_model(
+                c, body.get("label", ""), body.get("base_url", ""),
+                body.get("model_id", ""), body.get("api_key", ""))
+
+    @app.post("/admin/models/discover")
+    def admin_discover_models(body: dict):
+        from . import runtime_config
+
+        with conn() as c:
+            return runtime_config.discover_models(
+                c, body.get("base_url", ""), body.get("api_key", ""))
+
+    @app.post("/admin/models/{model_id}/enabled")
+    def admin_model_enabled(model_id: int, body: dict):
+        from . import runtime_config
+
+        with conn() as c:
+            return runtime_config.set_model_enabled(
+                c, model_id, bool(body.get("enabled", True)), actor="api")
+
+    @app.delete("/admin/models/{model_id}")
+    def admin_model_delete(model_id: int):
+        from . import runtime_config
+
+        with conn() as c:
+            return runtime_config.delete_model(c, model_id, actor="api")
+
+    @app.get("/admin/config")
+    def admin_config():
+        from . import runtime_config
+
+        with conn() as c:
+            return runtime_config.get_config(c, force=True)
+
+    @app.post("/admin/config")
+    def admin_set_config(body: dict):
+        from . import runtime_config
+
+        with conn() as c:
+            return runtime_config.set_config(c, body, actor="api")
+
     @app.get("/search")
     def do_search(
         q: str, as_of: str | None = None, known_at: str | None = None,
@@ -308,7 +371,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ):
         with conn() as c:
             hits = search.search(
-                c, q, app.state.settings, app.state.embedder,
+                c, q, app.state.settings, get_embedder(app.state.settings, c),
                 as_of=as_of, known_at=known_at, limit=limit, mode=mode,
                 predicate=predicate, doc_id=doc_id, min_confidence=min_confidence,
             )
@@ -321,7 +384,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ):
         with conn() as c:
             return search.search_graph(
-                c, q, app.state.settings, app.state.embedder,
+                c, q, app.state.settings, get_embedder(app.state.settings, c),
                 as_of=as_of, known_at=known_at, limit=limit, hops=hops,
             )
 
@@ -431,7 +494,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         reports = ingest_paths(
             body.paths, app.state.settings,
             force=body.force, recursive=body.recursive, embedder=app.state.embedder,
-            events=emitter,
+            events=emitter, model_override=body.model,
         )
         return {"run_id": emitter.run_id, "reports": [vars(r) for r in reports]}
 
@@ -468,13 +531,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return queue.enqueue(
             body.paths, app.state.settings, recursive=body.recursive,
             force=body.force, label=label, priority=priority,
+            model_override=body.model,
         )
 
     @app.post("/upload")
     async def upload(files: list[UploadFile] = File(...),
                      relpaths: str = Form("[]"), label: str = Form(""),
                      force: bool = Form(False), vocab: str = Form(""),
-                     vocab_mode: str = Form("")):
+                     vocab_mode: str = Form(""), model: str = Form("")):
         """Browser folder upload: save files under the uploads dir (preserving
         relative paths), then enqueue them for the worker fleet."""
         from . import queue
@@ -506,7 +570,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             saved.append(str(dest))
         result = queue.enqueue(saved, settings, recursive=False, force=force,
                                label=label or "browser upload",
-                               vocab_name=vocab or None, vocab_mode=vocab_mode or None)
+                               vocab_name=vocab or None, vocab_mode=vocab_mode or None,
+                               model_override=model or None)
         return {"saved": len(saved), **result}
 
     async def _sync_sharepoint_source(name: str):

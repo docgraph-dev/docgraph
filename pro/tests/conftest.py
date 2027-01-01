@@ -108,5 +108,5 @@ def fake_llm(monkeypatch):
         )
 
     monkeypatch.setattr("docgraph.extract._llm", llm)
-    monkeypatch.setattr("docgraph_pro.pipeline._make_llm", lambda settings: llm)
+    monkeypatch.setattr("docgraph_pro.pipeline._make_llm", lambda settings, **kw: llm)
     return llm

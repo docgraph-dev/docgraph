@@ -215,7 +215,7 @@ def test_vocab_api(conn, settings, csv_vocab, monkeypatch):
     from conftest import FakeEmbedder
     from docgraph_pro import api
 
-    monkeypatch.setattr(api, "get_embedder", lambda s: FakeEmbedder())
+    monkeypatch.setattr(api, "get_embedder", lambda s, c=None: FakeEmbedder())
     with TestClient(api.create_app(settings)) as client:
         with open(csv_vocab, "rb") as f:
             r = client.post("/vocabularies", files={"file": ("hr.csv", f, "text/csv")},

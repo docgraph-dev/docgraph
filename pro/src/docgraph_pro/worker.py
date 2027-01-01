@@ -31,7 +31,6 @@ def run_worker(
 ) -> dict:
     worker_id = worker_id or f"w-{uuid.uuid4().hex[:8]}"
     emb = get_embedder(settings)
-    llm = _make_llm(settings)
     predicates = confidence.load_predicates()
     model = os.getenv("DOCGRAPH_MODEL", "qwen3:14b")
     processed = failed = 0
@@ -50,17 +49,24 @@ def run_worker(
 
     while True:
         with db.connection(settings) as conn:
-            queue.heartbeat(conn, worker_id, settings.concurrency, model, processed, failed)
+            # live admin-console configuration: applied per batch, no restart
+            from . import runtime_config
+
+            cfg = runtime_config.get_config(conn)
+            eff = runtime_config.effective_settings(settings, cfg)
+            eff_batch = cfg.get("pipeline.batch") or batch
+            model = runtime_config.resolve_llm(conn, eff, "extraction")[2]
+            queue.heartbeat(conn, worker_id, eff.concurrency, model, processed, failed)
             last_beat = [time.perf_counter()]
 
             def note(stage, done, total):
                 # keep the fleet panel alive during long batches
                 if time.perf_counter() - last_beat[0] > 30:
-                    queue.heartbeat(conn, worker_id, settings.concurrency,
+                    queue.heartbeat(conn, worker_id, eff.concurrency,
                                     model, processed, failed)
                     last_beat[0] = time.perf_counter()
 
-            items = queue.claim_batch(conn, worker_id, batch)
+            items = queue.claim_batch(conn, worker_id, eff_batch)
             if not items:
                 idle += 1
                 if once or (idle_exit and idle >= idle_exit):
@@ -68,7 +74,7 @@ def run_worker(
             else:
                 idle = 0
                 touched, n_done, n_fail = _run_batch(
-                    conn, items, settings, emb, llm, predicates, worker_id, log, note
+                    conn, items, eff, predicates, worker_id, log, note
                 )
                 processed += n_done
                 failed += n_fail
@@ -80,13 +86,22 @@ def run_worker(
     return {"worker_id": worker_id, "processed": processed, "failed": failed}
 
 
-def _run_batch(conn, items, settings, emb, llm, predicates, worker_id, log, note=None):
-    """Process one claimed batch; returns ({job_id: EventEmitter}, done, failed)."""
+def _run_batch(conn, items, settings, predicates, worker_id, log, note=None):
+    """Process one claimed batch; returns ({job_id: EventEmitter}, done, failed).
+    Model + embedder resolve from live config; a per-run model override on the
+    batch's items takes precedence (first override wins within a batch)."""
+    from . import runtime_config
+
+    override = next((it[14] for it in items if len(it) > 14 and it[14]), None)
+    llm = _make_llm(settings, llm_config=runtime_config.resolve_llm(
+        conn, settings, "extraction", override=override))
+    emb = get_embedder(settings, conn)
     emitters: dict[str, EventEmitter] = {}
     doc_job: dict[str, str] = {}
     path_job: dict[str, str] = {}
     for (qid, job_id, path, sha, doc_id, complexity, attempts, max_attempts,
-         force, source_uri, source_mod, vocab_name, vocab_mode, vocab_ver) in items:
+         force, source_uri, source_mod, vocab_name, vocab_mode, vocab_ver,
+         model_override) in items:
         emitters.setdefault(job_id, EventEmitter(settings, job_id))
         if doc_id:
             doc_job[doc_id] = job_id
@@ -115,7 +130,8 @@ def _run_batch(conn, items, settings, emb, llm, predicates, worker_id, log, note
             futs[qid] = pool.submit(pro_parse, mapped)
         for item in items:
             (qid, job_id, path, sha, doc_id, complexity, attempts, max_attempts,
-             force, source_uri, source_mod, vocab_name, vocab_mode, vocab_ver) = item
+             force, source_uri, source_mod, vocab_name, vocab_mode, vocab_ver,
+             model_override) = item
             t0 = time.perf_counter()
             try:
                 md, got_sha = futs[qid].result()

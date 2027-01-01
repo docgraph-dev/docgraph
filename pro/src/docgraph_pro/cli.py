@@ -60,6 +60,7 @@ def ingest(
     llm_only: bool = typer.Option(False, "--llm-only", help="Skip the regex tier; LLM for every doc"),
     vocab: Optional[str] = typer.Option(None, "--vocab", help="Bind a controlled vocabulary by name"),
     vocab_mode: Optional[str] = typer.Option(None, "--vocab-mode", help="open | closed"),
+    model: Optional[str] = typer.Option(None, "--model", help="Model override for this run (registry id or model id)"),
     as_json: bool = typer.Option(False, "--json"),
 ):
     """Parallel, incremental ingestion with cached embeddings (regex tier first)."""
@@ -81,7 +82,7 @@ def ingest(
 
         reports = ingest_paths(paths, settings, force=force, recursive=recursive,
                                progress=cb, events=events,
-                               vocab_name=vocab, vocab_mode=vocab_mode)
+                               vocab_name=vocab, vocab_mode=vocab_mode, model_override=model)
     if as_json:
         print(jsonlib.dumps({"run_id": events.run_id,
                              "reports": [vars(r) for r in reports]}, indent=2, default=str))
@@ -404,12 +405,14 @@ def enqueue(
     priority: int = typer.Option(0, "--priority"),
     vocab: Optional[str] = typer.Option(None, "--vocab", help="Bind a controlled vocabulary by name"),
     vocab_mode: Optional[str] = typer.Option(None, "--vocab-mode", help="open | closed"),
+    model: Optional[str] = typer.Option(None, "--model", help="Model override for this job"),
 ):
     """Fast scan into the durable work queue (no LLM); workers do the extraction."""
     from .queue import enqueue as enq
 
     r = enq(paths, _settings(ctx), recursive=recursive, force=force,
-            label=label, priority=priority, vocab_name=vocab, vocab_mode=vocab_mode)
+            label=label, priority=priority, vocab_name=vocab, vocab_mode=vocab_mode,
+            model_override=model)
     print(f"[bold]job {r['job_id']}[/]: {r['enqueued']} queued "
           f"({r['duplicates']} duplicate, {r['already_ingested']} already ingested, "
           f"{r['scanned']} scanned)")
@@ -1493,6 +1496,62 @@ def graph_triples(ctx: typer.Context, name: str, q: str = typer.Argument(""),
         return
     for t in rows:
         print(f"{t['subject']} —{t['predicate']}→ {t['object']}")
+
+
+@app.command(name="models")
+def models_cmd(ctx: typer.Context, as_json: bool = typer.Option(False, "--json")):
+    """List registered models (admin console registry; keys masked)."""
+    from . import db, runtime_config
+
+    with db.connection(_settings(ctx)) as conn:
+        rows = runtime_config.list_models(conn, include_disabled=True)
+    if as_json:
+        print(jsonlib.dumps(rows, indent=2))
+        return
+    for m in rows:
+        state = "enabled" if m["enabled"] else "disabled"
+        src = "discovered" if m["discovered"] else "manual"
+        print(f"#{m['id']} {m['label']:24s} {m['model_id']:28s} {m['base_url']}  {state} ({src})")
+
+
+@app.command(name="models-discover")
+def models_discover(ctx: typer.Context, base_url: str,
+                    api_key: str = typer.Option("", "--api-key")):
+    """Discover models served by an OpenAI-compatible endpoint (/v1/models)
+    and register them."""
+    from . import db, runtime_config
+
+    with db.connection(_settings(ctx)) as conn:
+        rows = runtime_config.discover_models(conn, base_url, api_key)
+    print(f"registered {len(rows)} model(s): " + ", ".join(m["model_id"] for m in rows))
+
+
+@app.command(name="config")
+def config_cmd(ctx: typer.Context, as_json: bool = typer.Option(False, "--json")):
+    """Show the live admin-console configuration (None = env fallback)."""
+    from . import db, runtime_config
+
+    with db.connection(_settings(ctx)) as conn:
+        cfg = runtime_config.get_config(conn, force=True)
+    if as_json:
+        print(jsonlib.dumps(cfg, indent=2))
+        return
+    for k, v in cfg.items():
+        print(f"{k:28s} {v if v is not None else '(env default)'}")
+
+
+@app.command(name="config-set")
+def config_set(ctx: typer.Context, key: str, value: str):
+    """Set a configuration value (applies live, no restart). Use 'null' to
+    revert to the env default. Keys: model.extraction|judge|big|embedding,
+    pipeline.concurrency|batch|cascade_threshold|big_threshold,
+    verify.enabled|sample|guard|consensus, flags.cascade|ml."""
+    from . import db, runtime_config
+
+    val = None if value.lower() in ("null", "none", "") else value
+    with db.connection(_settings(ctx)) as conn:
+        cfg = runtime_config.set_config(conn, {key: val}, actor="cli")
+    print(f"{key} = {cfg.get(key)}")
 
 
 @app.command(name="user-add")

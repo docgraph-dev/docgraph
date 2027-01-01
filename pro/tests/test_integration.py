@@ -244,7 +244,7 @@ def test_rest_api(conn, settings, docs, embedder, fake_llm, monkeypatch):
     from docgraph_pro import api
 
     _ingest(conn, settings, docs, embedder, fake_llm)
-    monkeypatch.setattr(api, "get_embedder", lambda s: FakeEmbedder())
+    monkeypatch.setattr(api, "get_embedder", lambda s, c=None: FakeEmbedder())
     application = api.create_app(settings)
     with TestClient(application) as client:
         assert client.get("/health").json() == {"status": "ok"}
@@ -328,7 +328,7 @@ def test_dashboard_api(conn, settings, docs, embedder, fake_llm, monkeypatch):
 
     em = EventEmitter(settings)
     ingest_paths([str(p) for p in docs], settings, embedder=embedder, events=em)
-    monkeypatch.setattr(api, "get_embedder", lambda s: FakeEmbedder())
+    monkeypatch.setattr(api, "get_embedder", lambda s, c=None: FakeEmbedder())
     application = api.create_app(settings)
     with TestClient(application) as client:
         page = client.get("/dashboard")
@@ -400,7 +400,7 @@ def test_worker_end_to_end(conn, settings, docs, embedder, fake_llm, monkeypatch
     from docgraph_pro import queue
     from docgraph_pro.worker import run_worker
 
-    monkeypatch.setattr("docgraph_pro.worker.get_embedder", lambda s: embedder)
+    monkeypatch.setattr("docgraph_pro.worker.get_embedder", lambda s, c=None: embedder)
     r = queue.enqueue([str(p) for p in docs], settings, label="job")
     res = run_worker(settings, worker_id="w-test", batch=10, once=True)
     assert res["processed"] == 2 and res["failed"] == 0
@@ -424,8 +424,8 @@ def test_force_enqueue_reprocesses_known_doc(conn, settings, docs, embedder, fak
     from docgraph_pro import queue
     from docgraph_pro.worker import run_worker
 
-    monkeypatch.setattr("docgraph_pro.worker.get_embedder", lambda s: embedder)
-    monkeypatch.setattr("docgraph_pro.worker._make_llm", lambda s: fake_llm)
+    monkeypatch.setattr("docgraph_pro.worker.get_embedder", lambda s, c=None: embedder)
+    monkeypatch.setattr("docgraph_pro.worker._make_llm", lambda s, **kw: fake_llm)
     queue.enqueue([str(docs[0])], settings, label="first")
     run_worker(settings, worker_id="w-force", batch=10, once=True)
     assert conn.execute("SELECT count(*) FROM pro_documents").fetchone()[0] == 1
@@ -448,12 +448,12 @@ def test_worker_retry_then_dead_letter(conn, settings, embedder, tmp_path, monke
     from docgraph_pro import queue
     from docgraph_pro.worker import run_worker
 
-    monkeypatch.setattr("docgraph_pro.worker.get_embedder", lambda s: embedder)
+    monkeypatch.setattr("docgraph_pro.worker.get_embedder", lambda s, c=None: embedder)
 
     def boom(text, schema, system):
         raise RuntimeError("always fails")
 
-    monkeypatch.setattr("docgraph_pro.worker._make_llm", lambda s: boom)
+    monkeypatch.setattr("docgraph_pro.worker._make_llm", lambda s, **kw: boom)
     # unstructured head so the failing LLM is hit at the metadata stage
     plain = tmp_path / "plain.md"
     plain.write_text("Just prose, no structured head.\n", encoding="utf-8")
@@ -472,7 +472,7 @@ def test_queue_stats_and_enqueue_api(conn, settings, docs, embedder, fake_llm, m
     from docgraph_pro import api, queue
 
     queue.enqueue([str(p) for p in docs], settings, label="api-job")
-    monkeypatch.setattr(api, "get_embedder", lambda s: FakeEmbedder())
+    monkeypatch.setattr(api, "get_embedder", lambda s, c=None: FakeEmbedder())
     application = api.create_app(settings)
     with TestClient(application) as client:
         s = client.get("/queue/stats").json()
@@ -574,7 +574,7 @@ def test_refine_confirms_append_only(conn, settings, docs, embedder, fake_llm, m
             )],
         )
 
-    monkeypatch.setattr("docgraph_pro.refine._make_llm", lambda s: refine_llm)
+    monkeypatch.setattr("docgraph_pro.refine._make_llm", lambda s, **kw: refine_llm)
     report = refine_document(conn, settings, doc_id, emb=embedder, llm=refine_llm)
     assert report["confirmed"] == 1 and report["rejected"] == 0 and report["added"] == 0
     after = conn.execute(
@@ -648,7 +648,7 @@ def test_metrics_and_refine_api(conn, settings, docs, embedder, fake_llm, monkey
 
     reports = ingest_paths([str(docs[0])], settings, embedder=embedder)
     doc_id = reports[0].doc_id
-    monkeypatch.setattr(api, "get_embedder", lambda s: FakeEmbedder())
+    monkeypatch.setattr(api, "get_embedder", lambda s, c=None: FakeEmbedder())
 
     def refine_llm(text, schema, system):
         if getattr(schema, "__name__", "") == "Verdicts":
@@ -660,7 +660,7 @@ def test_metrics_and_refine_api(conn, settings, docs, embedder, fake_llm, monkey
         return fake_llm(text, schema, system)
 
     # refine holds its own _make_llm reference (module-level import)
-    monkeypatch.setattr("docgraph_pro.refine._make_llm", lambda s: refine_llm)
+    monkeypatch.setattr("docgraph_pro.refine._make_llm", lambda s, **kw: refine_llm)
     application = api.create_app(settings)
     with TestClient(application) as client:
         mets = client.get(f"/documents/{doc_id}/metrics").json()
@@ -783,7 +783,7 @@ def test_reprocessed_api(conn, settings, embedder, tmp_path, monkeypatch):
     reports = ingest_paths([str(doc)], replace(settings, tiered=True),
                            embedder=embedder, llm=llm)
     doc_id = reports[0].doc_id
-    monkeypatch.setattr(api, "get_embedder", lambda s: FakeEmbedder())
+    monkeypatch.setattr(api, "get_embedder", lambda s, c=None: FakeEmbedder())
     application = api.create_app(settings)
     with TestClient(application) as client:
         rows = client.get("/reprocessed").json()

@@ -184,6 +184,7 @@ CREATE TABLE IF NOT EXISTS pro_queue (
     vocab_name TEXT,
     vocab_mode TEXT,
     vocab_version BIGINT,
+    model_override TEXT,
     attempts INT NOT NULL DEFAULT 0,
     max_attempts INT NOT NULL DEFAULT 3,
     retry_after TIMESTAMPTZ,
@@ -374,6 +375,17 @@ CREATE TABLE IF NOT EXISTS pro_calibration_model (
     n INT NOT NULL DEFAULT 0,
     accuracy REAL,
     trained_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS pro_models (
+    id BIGSERIAL PRIMARY KEY,
+    label TEXT NOT NULL,
+    base_url TEXT NOT NULL,
+    api_key TEXT NOT NULL DEFAULT '',
+    model_id TEXT NOT NULL,
+    discovered BOOLEAN NOT NULL DEFAULT FALSE,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE TABLE IF NOT EXISTS pro_users (
@@ -828,8 +840,10 @@ def migrate(conn: Connection, dim: int) -> None:
             f"ALTER TABLE pro_sharepoint_sources ADD COLUMN IF NOT EXISTS {col} {ddl}"
         )
     for col, ddl in (("vocab_name", "TEXT"), ("vocab_mode", "TEXT"),
-                     ("vocab_version", "BIGINT")):
+                     ("vocab_version", "BIGINT"), ("model_override", "TEXT")):
         conn.execute(f"ALTER TABLE pro_queue ADD COLUMN IF NOT EXISTS {col} {ddl}")
+    for col, ddl in (("vocab_name", "TEXT"), ("vocab_mode", "TEXT"),
+                     ("vocab_version", "BIGINT")):
         conn.execute(f"ALTER TABLE pro_documents ADD COLUMN IF NOT EXISTS {col} {ddl}")
     conn.execute(
         "ALTER TABLE pro_sharepoint_sources ADD COLUMN IF NOT EXISTS vocab_version BIGINT"
@@ -895,13 +909,15 @@ def truncate_all(conn: Connection) -> None:
         "pro_sharepoint_sources, pro_daily_metrics, pro_vocab_terms, pro_vocab_predicates, "
         "pro_vocabularies, pro_vocab_validations, pro_vocab_oov, pro_vocab_proposals, "
         "pro_vocab_links, pro_reference_triples, pro_reference_graphs, "
-        "pro_sessions, pro_users RESTART IDENTITY CASCADE"
+        "pro_sessions, pro_users, pro_models RESTART IDENTITY CASCADE"
     )
     conn.commit()
-    from . import analytics, vocab  # lazy: analytics imports db
+    from . import analytics, embeddings, runtime_config, vocab  # lazy: they import db
 
     analytics.clear_graph_cache()
     vocab._CACHE.clear()  # identities restart; cached versions would be stale
+    embeddings._EMB_CACHE.clear()
+    runtime_config.invalidate()
 
 
 def record_doc_metrics(conn, doc_id: str, kind: str, proposed: int, kept: int,

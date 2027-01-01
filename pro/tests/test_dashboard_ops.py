@@ -60,7 +60,7 @@ def test_ops_api(conn, settings, docs, embedder, fake_llm, monkeypatch):
     conn.execute("UPDATE pro_queue SET status='dead', last_error='x' WHERE id=%s", (qid,))
     conn.commit()
 
-    monkeypatch.setattr(api, "get_embedder", lambda s: FakeEmbedder())
+    monkeypatch.setattr(api, "get_embedder", lambda s, c=None: FakeEmbedder())
     app = api.create_app(settings)
     with TestClient(app) as client:
         assert client.get("/metrics/stages").json()
@@ -85,7 +85,7 @@ def test_upload_and_enqueue_api(conn, settings, monkeypatch, tmp_path):
 
     updir = tmp_path / "uploads"
     s = replace(settings, uploads_dir=str(updir))
-    monkeypatch.setattr(api, "get_embedder", lambda s: FakeEmbedder())
+    monkeypatch.setattr(api, "get_embedder", lambda s, c=None: FakeEmbedder())
     app = api.create_app(s)
     with TestClient(app) as client:
         files = [("files", ("a.md", b"# T\n\nStaff are entitled to 25 days of annual leave.",

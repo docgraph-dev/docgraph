@@ -262,7 +262,7 @@ def test_sharepoint_api(conn, settings, monkeypatch, tmp_path):
     from docgraph_pro import api
 
     s = replace(settings, uploads_dir=str(tmp_path / "up"))
-    monkeypatch.setattr(api, "get_embedder", lambda s: FakeEmbedder())
+    monkeypatch.setattr(api, "get_embedder", lambda s, c=None: FakeEmbedder())
     app = api.create_app(s)
     with TestClient(app) as client:
         r = client.post("/sharepoint/sources", json={
