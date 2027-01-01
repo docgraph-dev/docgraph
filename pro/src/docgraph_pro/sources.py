@@ -2,20 +2,71 @@
 """Unified data-source registry: the Data Engineering surface.
 
 Every ingestion origin — SharePoint library, server/shared folder, browser
-upload batch — is a registered source carrying free-form tags (organizing /
-filtering labels), business-area tags (cost ownership), an optional token
-budget on a calendar period, and a per-source over-budget policy (stop | warn).
-Source spend accumulates in an incremental per-period ledger at cost-flush
-time (full tokens to the owning source; area splits are independent), so a
-source cap and its areas' budgets are both enforced at claim time: a 'stop'
-source is held when EITHER its own cap or a tagged area's budget is exceeded.
+upload batch — is a registered source carrying intake parameters that drive
+processing:
+
+- mode: 'realtime' (high-priority queue lane, synced every watch cycle and on
+  SharePoint webhooks) vs 'batch' (processed on its schedule);
+- sensitive: content visible only to admin/ontologist (SQL-level visibility
+  filter; denials audited);
+- tags (free-form labels) + business-area tags (cost ownership, area budgets);
+- schedule: manual / every N minutes / hourly / daily at HH:MM / weekly on a
+  weekday at HH:MM — the watch loop runs due sources each cycle;
+- budget: optional per-source token cap on a calendar period, enforced at
+  claim time alongside the areas' budgets ('stop' holds, 'warn' alerts);
+- retention_days: audited prune of the source's documents/facts past the window;
+- owner, allowed_formats (enforced at enqueue), vocab/model defaults.
+
+Spend accumulates in incremental per-period ledgers at cost-flush time
+(pro_source_spend in full; pro_area_spend split evenly across area tags), so
+budget checks stay O(sources + areas) even at 18M documents.
 """
 
-from datetime import date
+import re
+from datetime import date, datetime, timedelta, timezone
 
 from . import areas, db
 
 KINDS = ("folder", "upload", "sharepoint")
+MODES = ("batch", "realtime")
+FREQS = ("manual", "interval", "hourly", "daily", "weekly")
+REALTIME_PRIORITY = 10
+_TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
+def compute_next_run(freq: str, minutes: int | None = None, at_time: str | None = None,
+                     weekday: int | None = None, after: datetime | None = None) -> datetime | None:
+    """Next scheduled run strictly after `after` (UTC). None for manual."""
+    after = after or datetime.now(timezone.utc)
+    if freq == "manual":
+        return None
+    if freq == "interval":
+        return after + timedelta(minutes=minutes or 60)
+    if freq == "hourly":
+        nxt = after.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+        return nxt
+    hh, mm = (int(x) for x in (at_time or "02:00").split(":"))
+    if freq == "daily":
+        cand = after.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        return cand if cand > after else cand + timedelta(days=1)
+    if freq == "weekly":
+        wd = weekday if weekday is not None else 0
+        cand = after.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        delta = (wd - cand.weekday()) % 7
+        cand += timedelta(days=delta)
+        return cand if cand > after else cand + timedelta(days=7)
+    raise SystemExit(f"unknown schedule freq '{freq}'")
+
+
+def _validate_schedule(freq, minutes, at_time, weekday):
+    if freq not in FREQS:
+        raise SystemExit(f"schedule freq must be one of {FREQS}")
+    if freq == "interval" and not (minutes and minutes >= 1):
+        raise SystemExit("interval schedule needs --minutes >= 1")
+    if freq in ("daily", "weekly") and not _TIME_RE.match(at_time or ""):
+        raise SystemExit("daily/weekly schedule needs a time as HH:MM (24h)")
+    if freq == "weekly" and not (weekday is not None and 0 <= weekday <= 6):
+        raise SystemExit("weekly schedule needs a weekday 0..6 (0 = Monday)")
 
 
 def register(conn, name: str, kind: str = "folder", path: str = "",
@@ -24,8 +75,14 @@ def register(conn, name: str, kind: str = "folder", path: str = "",
              warn_pct: int = 80, policy: str = "stop",
              vocab_name: str | None = None, vocab_mode: str | None = None,
              vocab_version: int | None = None, model_override: str | None = None,
-             sharepoint_source_id: int | None = None, actor: str = "api") -> dict:
-    """Create or update (by name) a registered data source."""
+             sharepoint_source_id: int | None = None,
+             mode: str | None = None, sensitive: bool | None = None,
+             freq: str | None = None, minutes: int | None = None,
+             at_time: str | None = None, weekday: int | None = None,
+             retention_days: int | None = None, owner: str | None = None,
+             allowed_formats: list[str] | None = None, actor: str = "api") -> dict:
+    """Create or update (by name) a registered data source. Omitted tags/areas/
+    schedule keep their current values on update; explicit values replace."""
     name = name.strip()
     if not name:
         raise SystemExit("source name required")
@@ -39,8 +96,12 @@ def register(conn, name: str, kind: str = "folder", path: str = "",
         raise SystemExit("warn_pct must be 1..100")
     if budget_tokens is not None and budget_tokens < 0:
         raise SystemExit("budget_tokens must be >= 0 (or null for no cap)")
+    if mode is not None and mode not in MODES:
+        raise SystemExit(f"mode must be one of {MODES}")
+    if retention_days is not None and retention_days < 1:
+        raise SystemExit("retention_days must be >= 1 (or null to keep forever)")
     existing = get_source(conn, name=name)
-    # on update, omitted tags/areas keep their current values (explicit [] clears)
+    # on update, omitted tags/areas/schedule keep their current values
     if area_tags is None and existing:
         atags = existing["business_areas"]
     else:
@@ -49,11 +110,35 @@ def register(conn, name: str, kind: str = "folder", path: str = "",
         ttags = existing["tags"]
     else:
         ttags = list(dict.fromkeys(t.strip() for t in (tags or []) if t and t.strip()))
+    if freq is None and existing:
+        freq = existing["schedule_freq"]
+        minutes = existing["schedule_minutes"]
+        at_time = existing["schedule_time"]
+        weekday = existing["schedule_weekday"]
+        next_run = (datetime.fromisoformat(existing["next_run"])
+                    if existing["next_run"] else None)
+    else:
+        freq = freq or "manual"
+        _validate_schedule(freq, minutes, at_time, weekday)
+        next_run = compute_next_run(freq, minutes, at_time, weekday)
+    if mode is None:
+        mode = existing["mode"] if existing else "batch"
+    if sensitive is None:
+        sensitive = existing["sensitive"] if existing else False
+    if owner is None:
+        owner = existing["owner"] if existing else ""
+    if allowed_formats is None and existing:
+        fmts = existing["allowed_formats"]
+    else:
+        fmts = list(dict.fromkeys(
+            f.strip().lower().lstrip(".") for f in (allowed_formats or []) if f and f.strip()))
     row = conn.execute(
         "INSERT INTO pro_data_sources(name, kind, path, sharepoint_source_id, tags, "
         "business_areas, budget_tokens, budget_period, warn_pct, over_budget_policy, "
-        "vocab_name, vocab_mode, vocab_version, model_override) "
-        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+        "vocab_name, vocab_mode, vocab_version, model_override, mode, sensitive, "
+        "schedule_freq, schedule_minutes, schedule_time, schedule_weekday, next_run, "
+        "retention_days, owner, allowed_formats) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
         "ON CONFLICT (name) DO UPDATE SET kind=EXCLUDED.kind, path=EXCLUDED.path, "
         "sharepoint_source_id=COALESCE(EXCLUDED.sharepoint_source_id, "
         "pro_data_sources.sharepoint_source_id), tags=EXCLUDED.tags, "
@@ -61,19 +146,32 @@ def register(conn, name: str, kind: str = "folder", path: str = "",
         "budget_period=EXCLUDED.budget_period, warn_pct=EXCLUDED.warn_pct, "
         "over_budget_policy=EXCLUDED.over_budget_policy, "
         "vocab_name=EXCLUDED.vocab_name, vocab_mode=EXCLUDED.vocab_mode, "
-        "vocab_version=EXCLUDED.vocab_version, model_override=EXCLUDED.model_override "
+        "vocab_version=EXCLUDED.vocab_version, model_override=EXCLUDED.model_override, "
+        "mode=EXCLUDED.mode, sensitive=EXCLUDED.sensitive, "
+        "schedule_freq=EXCLUDED.schedule_freq, schedule_minutes=EXCLUDED.schedule_minutes, "
+        "schedule_time=EXCLUDED.schedule_time, schedule_weekday=EXCLUDED.schedule_weekday, "
+        "next_run=EXCLUDED.next_run, retention_days=EXCLUDED.retention_days, "
+        "owner=EXCLUDED.owner, allowed_formats=EXCLUDED.allowed_formats "
         "RETURNING id",
         (name, kind, path, sharepoint_source_id, ttags, atags or None, budget_tokens,
-         period, warn_pct, policy, vocab_name, vocab_mode, vocab_version, model_override),
+         period, warn_pct, policy, vocab_name, vocab_mode, vocab_version, model_override,
+         mode, sensitive, freq, minutes, at_time, weekday, next_run,
+         retention_days, owner, fmts or None),
     ).fetchone()[0]
     if sharepoint_source_id:
         # keep the connection row's bindings consistent with the registry
         conn.execute(
             "UPDATE pro_sharepoint_sources SET business_areas=%s, over_budget_policy=%s "
             "WHERE id=%s", (atags or None, policy, sharepoint_source_id))
+    if existing and sensitive != existing["sensitive"]:
+        # propagate the sensitivity decision to the source's documents
+        conn.execute(
+            "UPDATE pro_documents SET sensitive=%s WHERE source_id=%s",
+            (sensitive, row))
     db.audit(conn, "source_set", {"id": row, "name": name, "kind": kind,
                                   "tags": ttags, "areas": atags,
-                                  "budget_tokens": budget_tokens, "policy": policy}, actor)
+                                  "budget_tokens": budget_tokens, "policy": policy,
+                                  "mode": mode, "sensitive": sensitive, "freq": freq}, actor)
     conn.commit()
     return {"id": row, "name": name, "kind": kind}
 
@@ -81,7 +179,9 @@ def register(conn, name: str, kind: str = "folder", path: str = "",
 _SOURCE_COLS = (
     "id, name, kind, path, tags, business_areas, budget_tokens, budget_period, "
     "warn_pct, over_budget_policy, vocab_name, vocab_mode, vocab_version, "
-    "model_override, enabled, sharepoint_source_id, last_run, last_status"
+    "model_override, enabled, sharepoint_source_id, last_run, last_status, "
+    "mode, sensitive, schedule_freq, schedule_minutes, schedule_time, "
+    "schedule_weekday, next_run, retention_days, owner, allowed_formats"
 )
 
 
@@ -92,7 +192,13 @@ def _source_row(row) -> dict:
             "over_budget_policy": row[9], "vocab_name": row[10], "vocab_mode": row[11],
             "vocab_version": row[12], "model_override": row[13], "enabled": row[14],
             "sharepoint_source_id": row[15],
-            "last_run": row[16].isoformat() if row[16] else None, "last_status": row[17]}
+            "last_run": row[16].isoformat() if row[16] else None, "last_status": row[17],
+            "mode": row[18], "sensitive": row[19], "schedule_freq": row[20],
+            "schedule_minutes": row[21], "schedule_time": row[22],
+            "schedule_weekday": row[23],
+            "next_run": row[24].isoformat() if row[24] else None,
+            "retention_days": row[25], "owner": row[26],
+            "allowed_formats": row[27] or []}
 
 
 def get_source(conn, name: str | None = None, source_id: int | None = None) -> dict | None:
@@ -234,6 +340,101 @@ def touch_run(conn, source_id: int | None, status: str) -> None:
         "UPDATE pro_data_sources SET last_run=now(), last_status=%s WHERE id=%s",
         (status[:500], source_id),
     )
+
+
+def run_due(conn, settings, now: datetime | None = None) -> list[dict]:
+    """Run sources whose schedule is due (called by the watch loop each cycle).
+    Realtime folder sources run every cycle; SharePoint sources sync every cycle
+    via the watch loop itself, so only batch SharePoint schedules are handled
+    here. Upload batches have no path and are never scheduled."""
+    from . import queue, sharepoint
+
+    now = now or datetime.now(timezone.utc)
+    rows = conn.execute(
+        f"SELECT {_SOURCE_COLS} FROM pro_data_sources "
+        "WHERE enabled AND kind IN ('folder', 'sharepoint') "
+        "AND (mode = 'realtime' OR (next_run IS NOT NULL AND next_run <= %s)) "
+        "ORDER BY name", (now,)
+    ).fetchall()
+    ran = []
+    for row in rows:
+        s = _source_row(row)
+        if s["kind"] == "sharepoint" and s["mode"] != "realtime":
+            sp = next((x for x in db.sharepoint_sources(conn)
+                       if x["id"] == s["sharepoint_source_id"]), None)
+            if not sp:
+                continue
+            try:
+                r = sharepoint.sync_source(
+                    conn, settings,
+                    sharepoint.cfg_from_row(sp, sharepoint.credentials_from_env()))
+                status = f"sync: {r['downloaded']} downloaded, {r['enqueued']} enqueued"
+            except Exception as e:  # noqa: BLE001 - keep the scheduler alive
+                status = f"sync error: {e}"
+        elif s["kind"] == "folder":
+            if not s["path"]:
+                continue
+            try:
+                r = queue.enqueue(
+                    [s["path"]], settings, recursive=True,
+                    label=f"schedule:{s['name']}", source_id=s["id"],
+                    priority=REALTIME_PRIORITY if s["mode"] == "realtime" else 0)
+                status = f"enqueued {r['enqueued']} ({r['already_ingested']} known)"
+            except SystemExit as e:
+                status = f"enqueue error: {e}"
+        else:
+            continue
+        nxt = (now + timedelta(seconds=60) if s["mode"] == "realtime"
+               else compute_next_run(s["schedule_freq"], s["schedule_minutes"],
+                                     s["schedule_time"], s["schedule_weekday"], after=now))
+        conn.execute(
+            "UPDATE pro_data_sources SET last_run=now(), last_status=%s, next_run=%s "
+            "WHERE id=%s", (status[:500], nxt, s["id"]))
+        db.audit(conn, "source_scheduled_run",
+                 {"source": s["name"], "mode": s["mode"], "status": status[:200]}, "scheduler")
+        ran.append({"name": s["name"], "mode": s["mode"], "status": status})
+    conn.commit()
+    return ran
+
+
+def apply_retention(conn, now: datetime | None = None) -> list[dict]:
+    """Audited prune of documents (and their facts/children) past a source's
+    retention window. Governance-sanctioned removal — never touches other
+    sources' data; facts of kept documents are untouched."""
+    now = now or datetime.now(timezone.utc)
+    pruned = []
+    for sid, name, days in conn.execute(
+        "SELECT id, name, retention_days FROM pro_data_sources "
+        "WHERE retention_days IS NOT NULL ORDER BY name"
+    ).fetchall():
+        cutoff = now - timedelta(days=days)
+        docs = [r[0] for r in conn.execute(
+            "SELECT id FROM pro_documents WHERE source_id=%s AND ingested_at < %s",
+            (sid, cutoff)).fetchall()]
+        if not docs:
+            continue
+        fids = [r[0] for r in conn.execute(
+            "SELECT id FROM pro_facts WHERE doc_id = ANY(%s)", (docs,)).fetchall()]
+        if fids:
+            conn.execute("DELETE FROM pro_fact_vectors WHERE fact_id = ANY(%s)", (fids,))
+            conn.execute("DELETE FROM pro_reviews WHERE fact_id = ANY(%s)", (fids,))
+            conn.execute("DELETE FROM pro_corroboration WHERE fact_id = ANY(%s)", (fids,))
+            conn.execute("DELETE FROM pro_feedback WHERE fact_id = ANY(%s)", (fids,))
+            conn.execute(
+                "DELETE FROM pro_contradictions WHERE fact_a = ANY(%s) OR fact_b = ANY(%s)",
+                (fids, fids))
+            conn.execute(
+                "UPDATE pro_facts SET supersedes=NULL WHERE supersedes = ANY(%s)", (fids,))
+            conn.execute("DELETE FROM pro_facts WHERE id = ANY(%s)", (fids,))
+        for table in ("pro_doc_metrics", "pro_doc_usage", "pro_stage_times"):
+            conn.execute(f"DELETE FROM {table} WHERE doc_id = ANY(%s)", (docs,))
+        conn.execute("DELETE FROM pro_documents WHERE id = ANY(%s)", (docs,))
+        db.audit(conn, "source_retention_prune",
+                 {"source": name, "retention_days": days,
+                  "documents": len(docs), "facts": len(fids)}, "retention")
+        pruned.append({"source": name, "documents": len(docs), "facts": len(fids)})
+    conn.commit()
+    return pruned
 
 
 def source_usage(conn, periods: int = 6) -> dict:

@@ -44,8 +44,8 @@ def _graph_signature(conn, as_of, known_at) -> tuple:
 
 
 def visible_facts(conn, as_of: str | None = None, known_at: str | None = None,
-                  limit: int | None = None):
-    p = db.defaults(conn, as_of, known_at)
+                  limit: int | None = None, show_sensitive: bool = True):
+    p = db.defaults(conn, as_of, known_at, show_sensitive=show_sensitive)
     sql = f"{db.CHAIN_CTE} SELECT {db.FACT_COLUMNS} FROM pro_facts f {db.VISIBILITY}"
     if limit:
         sql += f" LIMIT {int(limit)}"
@@ -69,16 +69,18 @@ MAX_GRAPH_FACTS = 200_000
 
 
 def build_graph(conn, as_of: str | None = None, known_at: str | None = None,
-                max_facts: int = MAX_GRAPH_FACTS) -> nx.MultiDiGraph:
+                max_facts: int = MAX_GRAPH_FACTS,
+                show_sensitive: bool = True) -> nx.MultiDiGraph:
     """Visible fact graph (bounded by max_facts), cached by data signature.
     Callers that mutate the graph (e.g. export_graphml) must copy it first;
-    read-only analytics may share it."""
-    sig = (*_graph_signature(conn, as_of, known_at), max_facts)
+    read-only analytics may share it. The cache key includes the sensitivity
+    decision so a privileged graph never serves an unprivileged caller."""
+    sig = (*_graph_signature(conn, as_of, known_at), max_facts, show_sensitive)
     cached = _GRAPH_CACHE.get(sig)
     if cached is not None:
         _GRAPH_CACHE.move_to_end(sig)
         return cached
-    g = _build_graph_uncached(conn, as_of, known_at, max_facts)
+    g = _build_graph_uncached(conn, as_of, known_at, max_facts, show_sensitive)
     _GRAPH_CACHE[sig] = g
     while len(_GRAPH_CACHE) > _GRAPH_CACHE_MAX:
         _GRAPH_CACHE.popitem(last=False)
@@ -123,15 +125,16 @@ def _graph_from_hits(facts) -> nx.MultiDiGraph:
     return g
 
 
-def _build_graph_uncached(conn, as_of, known_at, max_facts) -> nx.MultiDiGraph:
-    return _graph_from_hits(visible_facts(conn, as_of, known_at, limit=max_facts))
+def _build_graph_uncached(conn, as_of, known_at, max_facts, show_sensitive=True) -> nx.MultiDiGraph:
+    return _graph_from_hits(visible_facts(conn, as_of, known_at, limit=max_facts,
+                                          show_sensitive=show_sensitive))
 
 
 def _ego_facts(conn, entity: str, hops: int, cap: int,
-               as_of=None, known_at=None) -> list:
+               as_of=None, known_at=None, show_sensitive=True) -> list:
     """Exact indexed ego expansion: adjacency by subject (idx_facts_sp) and
     object (idx_facts_object), visibility-filtered, bounded by `cap` facts."""
-    p = db.defaults(conn, as_of, known_at)
+    p = db.defaults(conn, as_of, known_at, show_sensitive=show_sensitive)
     seen = {entity}
     frontier = {entity}
     collected: dict[int, object] = {}
@@ -157,8 +160,9 @@ def _ego_facts(conn, entity: str, hops: int, cap: int,
     return list(collected.values())[:cap]
 
 
-def pagerank(conn, as_of=None, known_at=None, top: int = 20) -> list[dict]:
-    g = build_graph(conn, as_of, known_at)
+def pagerank(conn, as_of=None, known_at=None, top: int = 20,
+             show_sensitive=True) -> list[dict]:
+    g = build_graph(conn, as_of, known_at, show_sensitive=show_sensitive)
     if g.number_of_nodes() == 0:
         return []
     simple = nx.DiGraph()
@@ -172,8 +176,8 @@ def pagerank(conn, as_of=None, known_at=None, top: int = 20) -> list[dict]:
     return [{"entity": n, "pagerank": round(s, 6), "degree": g.degree(n)} for n, s in ranked]
 
 
-def communities(conn, as_of=None, known_at=None) -> list[dict]:
-    g = build_graph(conn, as_of, known_at)
+def communities(conn, as_of=None, known_at=None, show_sensitive=True) -> list[dict]:
+    g = build_graph(conn, as_of, known_at, show_sensitive=show_sensitive)
     if g.number_of_nodes() == 0:
         return []
     undirected = nx.Graph()
@@ -186,8 +190,9 @@ def communities(conn, as_of=None, known_at=None) -> list[dict]:
     return out
 
 
-def paths(conn, source: str, target: str, as_of=None, known_at=None) -> dict:
-    g = build_graph(conn, as_of, known_at)
+def paths(conn, source: str, target: str, as_of=None, known_at=None,
+          show_sensitive=True) -> dict:
+    g = build_graph(conn, as_of, known_at, show_sensitive=show_sensitive)
     undirected = nx.Graph()
     undirected.add_nodes_from(g.nodes())
     undirected.add_edges_from((u, v) for u, v in g.edges() if u != v)
@@ -208,10 +213,12 @@ def paths(conn, source: str, target: str, as_of=None, known_at=None) -> dict:
             "edges": edges}
 
 
-def neighbors(conn, entity: str, depth: int = 1, as_of=None, known_at=None) -> dict:
+def neighbors(conn, entity: str, depth: int = 1, as_of=None, known_at=None,
+              show_sensitive=True) -> dict:
     # one extra hop of context so objects that are subjects just beyond the
     # display boundary still classify as entity nodes, not literals
-    hits = _ego_facts(conn, entity, depth + 1, cap=2000, as_of=as_of, known_at=known_at)
+    hits = _ego_facts(conn, entity, depth + 1, cap=2000, as_of=as_of, known_at=known_at,
+                      show_sensitive=show_sensitive)
     g = _graph_from_hits(hits)
     if entity not in g:
         return {"entity": entity, "found": False, "facts": []}
@@ -265,7 +272,7 @@ def export_graphml(conn, out: str, as_of=None, known_at=None,
 
 
 def graph_view(conn, entity: str | None = None, hops: int = 2, limit: int = 120,
-               as_of=None, known_at=None) -> dict:
+               as_of=None, known_at=None, show_sensitive=True) -> dict:
     """Nodes + edges for an interactive graph view. With `entity`, returns its
     ego subgraph via exact indexed SQL expansion (expanded `hops`, capped at
     `limit` by degree); otherwise the top-`limit` entities by degree within the
@@ -274,9 +281,10 @@ def graph_view(conn, entity: str | None = None, hops: int = 2, limit: int = 120,
     if entity:
         # +1 hop of classification context; display expansion below stays at hops
         g = _graph_from_hits(_ego_facts(
-            conn, entity, hops + 1, cap=max(limit * 4, 200), as_of=as_of, known_at=known_at))
+            conn, entity, hops + 1, cap=max(limit * 4, 200), as_of=as_of, known_at=known_at,
+            show_sensitive=show_sensitive))
     else:
-        g = build_graph(conn, as_of, known_at)
+        g = build_graph(conn, as_of, known_at, show_sensitive=show_sensitive)
     if g.number_of_nodes() == 0:
         return {"nodes": [], "edges": [], "center": None}
     if entity and entity in g:

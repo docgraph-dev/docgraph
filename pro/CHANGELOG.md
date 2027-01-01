@@ -528,5 +528,17 @@
   Path-mapped scanning: enqueue/ingest scan the DOCGRAPH_PRO_PATH_MAP view (so a
   source registered with host paths syncs from inside containers) while storing paths
   and source_uri in the original namespace — stable identity across filesystem views.
+- **Source intake parameters that drive processing.** Each registered data source
+  now carries: **mode** (realtime = high-priority queue lane + every-cycle/webhook
+  sync; batch = on schedule), **sensitive** (content restricted to admin/ontologist
+  via a SQL-level visibility filter across search/documents/entities/graph/history/
+  review-queue/cost leaderboards; denials audited; flag propagates to documents),
+  **schedule** (manual / every N minutes / hourly / daily HH:MM / weekly weekday+time;
+  the watch loop runs due sources and advances next_run), **retention_days** (audited
+  prune of the source's documents + fact children past the window), **owner**, and
+  **allowed_formats** (enforced at enqueue/ingest). CLI source-add gains
+  --mode/--sensitive/--freq/--minutes/--at/--weekday/--retention/--owner/--format;
+  REST /sources accepts the same; Data Engineering form + registry table show/edit
+  all parameters (mode/sensitive badges, schedule + next run, owner, retention).
 - Tests: 9 pure unit + Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.

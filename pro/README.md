@@ -307,13 +307,36 @@ persistent and editable: revisit them to change tags/areas/budget, re-sync Share
 or re-enqueue a folder, and watch spend vs budget.
 
     docgraph pro source-add cardiology-library --kind folder --path /data/cardiology \
-        --tag medical --tag 2026 --area Cardiology --budget 20000000 --period monthly
-    docgraph pro source-list               # tags, areas, budgets, spend, last run
+        --tag medical --tag 2026 --area Cardiology --budget 20000000 --period monthly \
+        --mode realtime --sensitive --freq daily --at 02:00 --retention 365 \
+        --owner "Cardiology Data Team" --format pdf --format docx
+    docgraph pro source-list               # mode, sensitivity, schedule, budgets, spend
     docgraph pro source-sync cardiology-library   # SharePoint sync / folder re-enqueue
     docgraph pro source-usage --periods 6  # per-source spend history
     docgraph pro source-rm cardiology-library
     docgraph pro enqueue <folder> --source cardiology-library   # inherits its settings
     docgraph pro ingest <file> --source cardiology-library --tag pilot
+
+**Intake parameters drive processing** (all set per source in the Data Engineering
+form or `source-add`):
+
+- **Mode** — `realtime`: high-priority queue lane (claimed first) and synced every
+  watch cycle / instantly on SharePoint webhooks; `batch`: processed on its schedule.
+- **Sensitive** — content (facts, evidence, document text, graph) visible only to
+  **admin + ontologist**; filtered at SQL level from search, document/entity lists,
+  graph, history, review queue and cost leaderboards for other roles; direct access
+  attempts return 404 and are audited (`sensitive_access_denied`). Toggling the flag
+  propagates to the source's documents.
+- **Schedule** — `manual` / every N `minutes` / `hourly` / `daily --at HH:MM` /
+  `weekly --weekday 0..6 --at HH:MM`. The watch loop (`sharepoint-watch` service)
+  runs due sources each cycle and advances `next_run`; SharePoint sources also
+  delta-sync every cycle as before.
+- **Retention** — `--retention N` days: the source's documents and their facts
+  (vectors, reviews, corroboration, feedback, contradictions, metrics/usage) are
+  pruned past the window — audited (`source_retention_prune`), other sources untouched.
+- **Owner** — responsible team, shown in the registry.
+- **Allowed formats** — e.g. `--format pdf --format docx`; other file types are
+  skipped at enqueue/ingest for that source.
 
 A company has multiple **business areas**; area budgets attribute and cap cost per
 business unit:
@@ -874,7 +897,7 @@ FastAPI (`docgraph pro serve-api`), the same surface the dashboard uses.
 | Self-learning | `learn` · `export-training` |
 | Self-improvement | `evaluations` · `promote` · `champion` · `routing` · `drift` · `review-queue` · `improve-cycle` · `auto-improve` |
 | Adaptive profiles | `profiles` · `profiles-learn` · `profiles-explore` · `profile-pin` · `profile-trials` |
-| Data engineering | `source-add` · `source-list` · `source-sync` · `source-usage` · `source-rm` · `area-add` · `area-list` · `area-usage` (+ `--source`/`--tag`/`--area`/`--over-budget` on `ingest`/`enqueue`) |
+| Data engineering | `source-add` (mode/sensitive/schedule/retention/owner/formats) · `source-list` · `source-sync` · `source-usage` · `source-rm` · `area-add` · `area-list` · `area-usage` · `sharepoint-watch` (scheduler) (+ `--source`/`--tag`/`--area`/`--over-budget` on `ingest`/`enqueue`) |
 | Users (RBAC) | `user-add` · `user-list` · `user-role` · `user-disable` · `user-password` |
 | Serve | `serve-api` · `serve-mcp` |
 

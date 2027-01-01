@@ -78,8 +78,9 @@ def _facet_sql(p: dict, predicate, doc_id, min_confidence) -> str:
 
 
 def text_search(conn, query: str, as_of: str | None, known_at: str | None, limit: int,
-                *, predicate=None, doc_id=None, min_confidence=None) -> list[Hit]:
-    p = db.defaults(conn, as_of, known_at)
+                *, predicate=None, doc_id=None, min_confidence=None,
+                show_sensitive=True) -> list[Hit]:
+    p = db.defaults(conn, as_of, known_at, show_sensitive=show_sensitive)
     extra = _facet_sql(p, predicate, doc_id, min_confidence)
     rows = conn.execute(
         f"""
@@ -101,9 +102,9 @@ def text_search(conn, query: str, as_of: str | None, known_at: str | None, limit
 
 def vector_search(
     conn, query_vec: list[float], as_of: str | None, known_at: str | None, limit: int,
-    *, predicate=None, doc_id=None, min_confidence=None,
+    *, predicate=None, doc_id=None, min_confidence=None, show_sensitive=True,
 ) -> list[Hit]:
-    p = db.defaults(conn, as_of, known_at)
+    p = db.defaults(conn, as_of, known_at, show_sensitive=show_sensitive)
     extra = _facet_sql(p, predicate, doc_id, min_confidence)
     rows = conn.execute(
         f"""
@@ -136,8 +137,10 @@ def search(
     predicate=None,
     doc_id=None,
     min_confidence=None,
+    show_sensitive=True,
 ) -> list[Hit]:
-    facets = dict(predicate=predicate, doc_id=doc_id, min_confidence=min_confidence)
+    facets = dict(predicate=predicate, doc_id=doc_id, min_confidence=min_confidence,
+                  show_sensitive=show_sensitive)
     if mode == "text":
         hits = text_search(conn, query, as_of, known_at, limit, **facets)
         for h in hits:
@@ -179,6 +182,7 @@ def search_graph(
     known_at: str | None = None,
     limit: int = 10,
     hops: int = 1,
+    show_sensitive=True,
 ) -> dict:
     """Graph-aware retrieval: hybrid seed facts plus the surrounding subgraph.
 
@@ -187,9 +191,10 @@ def search_graph(
     graph topology, not just text/vector similarity."""
     from . import analytics
 
-    seeds = search(conn, query, settings, embedder, as_of=as_of, known_at=known_at, limit=limit)
+    seeds = search(conn, query, settings, embedder, as_of=as_of, known_at=known_at,
+                   limit=limit, show_sensitive=show_sensitive)
     nodes = {h.subject for h in seeds} | {h.object for h in seeds}
-    g = analytics.build_graph(conn, as_of, known_at)
+    g = analytics.build_graph(conn, as_of, known_at, show_sensitive=show_sensitive)
     frontier = set(nodes)
     for _ in range(max(0, hops)):
         nxt = set()
@@ -201,7 +206,8 @@ def search_graph(
         nodes |= nxt
         frontier = nxt
     related = [
-        h.as_dict() for h in analytics.visible_facts(conn, as_of, known_at)
+        h.as_dict() for h in analytics.visible_facts(conn, as_of, known_at,
+                                                     show_sensitive=show_sensitive)
         if h.subject in nodes and h.object in nodes
     ]
     return {"seeds": [h.as_dict() for h in seeds], "entities": sorted(nodes),

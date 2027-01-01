@@ -121,14 +121,15 @@ def doc_usage(conn, doc_id: str) -> dict:
     }
 
 
-def top_usage(conn, limit: int = 50) -> list[dict]:
+def top_usage(conn, limit: int = 50, show_sensitive: bool = True) -> list[dict]:
     """Documents ranked by total tokens spent (all runs, all steps)."""
     rows = conn.execute(
         "SELECT u.doc_id, d.title, d.path, sum(u.prompt_tokens), sum(u.completion_tokens), "
         "sum(u.total_tokens), sum(u.calls), max(u.at) "
         "FROM pro_doc_usage u LEFT JOIN pro_documents d ON d.id = u.doc_id "
+        "WHERE %s OR NOT coalesce(d.sensitive, FALSE) "
         "GROUP BY u.doc_id, d.title, d.path ORDER BY sum(u.total_tokens) DESC LIMIT %s",
-        (limit,),
+        (show_sensitive, limit),
     ).fetchall()
     return [
         {"doc_id": doc, "title": title, "path": path,

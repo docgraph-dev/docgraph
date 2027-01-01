@@ -370,6 +370,9 @@ def ingest_paths(
             vocab_mode = vocab_mode or src["vocab_mode"]
             vocab_version = vocab_version if vocab_version is not None else src["vocab_version"]
             model_override = model_override or src["model_override"]
+            if src["allowed_formats"]:
+                fmts = set(src["allowed_formats"])
+                files = [p for p in files if p.suffix.lower().lstrip(".") in fmts]
         over_budget_policy = over_budget_policy or "stop"
         area_tags = areas_mod.validate_tags(conn, areas)
         doc_tags = list(dict.fromkeys(t.strip() for t in (tags or []) if t and t.strip()))
@@ -874,11 +877,17 @@ def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emi
                 vocab_id = v["id"]
                 closed = (vocab_mode or v["mode"]) == "closed"
 
+    sensitive = False
+    if source_id is not None:
+        srow = conn.execute(
+            "SELECT sensitive FROM pro_data_sources WHERE id=%s", (source_id,)
+        ).fetchone()
+        sensitive = bool(srow and srow[0])
     conn.execute(
         "INSERT INTO pro_documents(id, sha256, path, title, doc_type, meta, "
         "source_uri, version, source_modified, vocab_name, vocab_mode, vocab_version, format, "
-        "business_areas, tags, source_id) "
-        "VALUES (%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+        "business_areas, tags, source_id, sensitive) "
+        "VALUES (%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
         "ON CONFLICT (id) DO UPDATE SET sha256=EXCLUDED.sha256, path=EXCLUDED.path, "
         "title=EXCLUDED.title, doc_type=EXCLUDED.doc_type, meta=EXCLUDED.meta, "
         "source_uri=COALESCE(EXCLUDED.source_uri, pro_documents.source_uri), "
@@ -889,11 +898,12 @@ def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emi
         "format=EXCLUDED.format, "
         "business_areas=COALESCE(EXCLUDED.business_areas, pro_documents.business_areas), "
         "tags=COALESCE(EXCLUDED.tags, pro_documents.tags), "
-        "source_id=COALESCE(EXCLUDED.source_id, pro_documents.source_id)",
+        "source_id=COALESCE(EXCLUDED.source_id, pro_documents.source_id), "
+        "sensitive=EXCLUDED.sensitive",
         (doc_id, sha, str(path), meta.title, meta.doc_type,
          json.dumps(meta.model_dump(mode="json")), source_uri, version, source_modified,
          vocab_name, vocab_mode, vocab_id, profiles.file_format(path), business_areas,
-         tags, source_id),
+         tags, source_id, sensitive),
     )
     if prev_latest:
         conn.execute(

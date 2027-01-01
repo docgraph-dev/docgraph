@@ -128,9 +128,10 @@ def fact_history(conn, fact_id: int) -> list[dict]:
     return out
 
 
-def term_history(conn, term: str, known_at: str | None = None) -> list[dict]:
+def term_history(conn, term: str, known_at: str | None = None,
+                 show_sensitive: bool = True) -> list[dict]:
     """Every version of every fact matching term, including superseded ones."""
-    p = db.defaults(conn, None, known_at)
+    p = db.defaults(conn, None, known_at, show_sensitive=show_sensitive)
     rows = conn.execute(
         f"""
         SELECT {db.FACT_COLUMNS}
@@ -138,6 +139,8 @@ def term_history(conn, term: str, known_at: str | None = None) -> list[dict]:
         {db.STATUS_LATERAL.format(alias="f", rev="rev")}
         WHERE (f.subject ILIKE %(like)s OR f.object ILIKE %(like)s)
           AND f.recorded_at <= %(known_at)s
+          AND (%(show_sensitive)s OR NOT EXISTS (
+              SELECT 1 FROM pro_documents sd WHERE sd.id = f.doc_id AND sd.sensitive))
         ORDER BY f.subject, f.predicate, f.recorded_at, f.id
         """,
         {**p, "like": f"%{term}%"},

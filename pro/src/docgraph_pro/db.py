@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS pro_documents (
     business_areas TEXT[],
     tags TEXT[],
     source_id BIGINT,
+    sensitive BOOLEAN NOT NULL DEFAULT FALSE,
     ingested_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 -- idx_documents_source (source_uri, version DESC) is created in migrate()
@@ -653,6 +654,16 @@ CREATE TABLE IF NOT EXISTS pro_data_sources (
     vocab_mode TEXT,
     vocab_version BIGINT,
     model_override TEXT,
+    mode TEXT NOT NULL DEFAULT 'batch',
+    sensitive BOOLEAN NOT NULL DEFAULT FALSE,
+    schedule_freq TEXT NOT NULL DEFAULT 'manual',
+    schedule_minutes INT,
+    schedule_time TEXT,
+    schedule_weekday INT,
+    next_run TIMESTAMPTZ,
+    retention_days INT,
+    owner TEXT NOT NULL DEFAULT '',
+    allowed_formats TEXT[],
     enabled BOOLEAN NOT NULL DEFAULT TRUE,
     last_run TIMESTAMPTZ,
     last_status TEXT,
@@ -720,6 +731,8 @@ WHERE COALESCE(rev.action, f.status) <> 'rejected'
         AND COALESCE(srev.action, s.status) <> 'rejected'
         AND (s.valid_from IS NULL OR s.valid_from <= %(as_of)s::date)
   )
+  AND (%(show_sensitive)s OR NOT EXISTS (
+      SELECT 1 FROM pro_documents sd WHERE sd.id = f.doc_id AND sd.sensitive))
 """
 )
 
@@ -988,6 +1001,35 @@ def migrate(conn: Connection, dim: int) -> None:
         "SELECT name, 'sharepoint', id, business_areas, over_budget_policy "
         "FROM pro_sharepoint_sources ON CONFLICT (name) DO NOTHING"
     )
+    for col, ddl in (
+        ("mode", "TEXT NOT NULL DEFAULT 'batch'"),
+        ("sensitive", "BOOLEAN NOT NULL DEFAULT FALSE"),
+        ("schedule_freq", "TEXT NOT NULL DEFAULT 'manual'"),
+        ("schedule_minutes", "INT"),
+        ("schedule_time", "TEXT"),
+        ("schedule_weekday", "INT"),
+        ("next_run", "TIMESTAMPTZ"),
+        ("retention_days", "INT"),
+        ("owner", "TEXT NOT NULL DEFAULT ''"),
+        ("allowed_formats", "TEXT[]"),
+    ):
+        conn.execute(f"ALTER TABLE pro_data_sources ADD COLUMN IF NOT EXISTS {col} {ddl}")
+    conn.execute(
+        "ALTER TABLE pro_documents ADD COLUMN IF NOT EXISTS sensitive "
+        "BOOLEAN NOT NULL DEFAULT FALSE"
+    )
+    conn.execute(
+        "UPDATE pro_documents d SET sensitive = s.sensitive "
+        "FROM pro_data_sources s WHERE d.source_id = s.id AND s.sensitive"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_sources_next_run ON pro_data_sources (next_run) "
+        "WHERE enabled AND next_run IS NOT NULL"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_documents_retention "
+        "ON pro_documents (source_id, ingested_at) WHERE source_id IS NOT NULL"
+    )
     conn.execute(
         "INSERT INTO pro_settings(key, value) VALUES ('vector_dim', %s) "
         "ON CONFLICT (key) DO NOTHING",
@@ -1147,7 +1189,8 @@ def reprocessed_docs(conn, limit: int = 100) -> list[dict]:
     return out
 
 
-def defaults(conn: Connection, as_of: str | None, known_at: str | None) -> dict:
+def defaults(conn: Connection, as_of: str | None, known_at: str | None,
+             show_sensitive: bool = True) -> dict:
     # known_at defaults to the DATABASE clock: recorded_at/reviewed_at are set by
     # now(), so mixing in the host clock would let skew hide just-committed rows.
     return {
@@ -1157,6 +1200,9 @@ def defaults(conn: Connection, as_of: str | None, known_at: str | None) -> dict:
             if known_at
             else conn.execute("SELECT now()").fetchone()[0]
         ),
+        # sensitive-source content is privileged (admin/ontologist); CLI and
+        # internal loops keep full access, API read paths pass the role decision
+        "show_sensitive": bool(show_sensitive),
     }
 
 

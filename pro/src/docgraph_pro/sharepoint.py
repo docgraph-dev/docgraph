@@ -442,7 +442,9 @@ def sync_source(conn, settings, cfg: SourceConfig, full: bool = False,
                            over_budget_policy=(reg["over_budget_policy"] if reg
                                                else cfg.over_budget_policy),
                            tags=reg["tags"] if reg else None,
-                           source_id=reg["id"] if reg else None) if paths else {
+                           source_id=reg["id"] if reg else None,
+                           priority=(sources.REALTIME_PRIORITY
+                                     if reg and reg["mode"] == "realtime" else 0)) if paths else {
         "job_id": None, "enqueued": 0, "duplicates": 0, "already_ingested": 0, "scanned": 0}
 
     conn.execute(

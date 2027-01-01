@@ -1298,15 +1298,32 @@ def source_add(ctx: typer.Context, name: str = typer.Argument(...),
                over_budget: str = typer.Option("stop", "--over-budget", help="stop | warn"),
                vocab: Optional[str] = typer.Option(None, "--vocab"),
                vocab_mode: Optional[str] = typer.Option(None, "--vocab-mode"),
-               model: Optional[str] = typer.Option(None, "--model")):
-    """Register or update a data source (tags, business areas, token budget, policy)."""
+               model: Optional[str] = typer.Option(None, "--model"),
+               mode: Optional[str] = typer.Option(None, "--mode", help="batch | realtime"),
+               sensitive: Optional[bool] = typer.Option(None, "--sensitive/--public",
+                   help="Restrict content to admin/ontologist"),
+               freq: Optional[str] = typer.Option(None, "--freq",
+                   help="manual | interval | hourly | daily | weekly"),
+               minutes: Optional[int] = typer.Option(None, "--minutes", help="interval minutes"),
+               at: Optional[str] = typer.Option(None, "--at", help="daily/weekly time HH:MM (24h)"),
+               weekday: Optional[int] = typer.Option(None, "--weekday", help="0=Monday .. 6=Sunday"),
+               retention: Optional[int] = typer.Option(None, "--retention",
+                   help="Prune the source's documents/facts after N days"),
+               owner: Optional[str] = typer.Option(None, "--owner"),
+               formats: Optional[list[str]] = typer.Option(None, "--format",
+                   help="Allowed file type (repeatable, e.g. pdf docx)")):
+    """Register or update a data source: mode, sensitivity, tags, areas, schedule,
+    budget, retention, owner and allowed formats — all used for processing."""
     from . import db, sources
 
     with db.connection(_settings(ctx)) as conn:
         r = sources.register(conn, name, kind=kind, path=path, tags=tag, area_tags=area,
                              budget_tokens=budget, period=period, warn_pct=warn_pct,
                              policy=over_budget, vocab_name=vocab, vocab_mode=vocab_mode,
-                             model_override=model, actor="cli")
+                             model_override=model, mode=mode, sensitive=sensitive,
+                             freq=freq, minutes=minutes, at_time=at, weekday=weekday,
+                             retention_days=retention, owner=owner,
+                             allowed_formats=formats, actor="cli")
     print(f"source '{r['name']}' (#{r['id']}, {r['kind']}) saved")
 
 
@@ -1325,9 +1342,19 @@ def source_list(ctx: typer.Context, as_json: bool = typer.Option(False, "--json"
         pct = f" ({s['pct']}%)" if s["pct"] is not None else ""
         tags = ", ".join(s["tags"]) or "—"
         ars = ", ".join(s["business_areas"]) or "—"
-        print(f"#{s['id']} {s['name']} [{s['kind']}] tags: {tags} | areas: {ars} | "
+        flags = s["mode"] + (" SENSITIVE" if s["sensitive"] else "")
+        sched = s["schedule_freq"]
+        if s["schedule_freq"] == "interval":
+            sched += f" {s['schedule_minutes']}m"
+        elif s["schedule_freq"] in ("daily", "weekly"):
+            sched += f" {s['schedule_time']}"
+            if s["schedule_freq"] == "weekly":
+                sched += f" wd{s['schedule_weekday']}"
+        ret = f" retention {s['retention_days']}d" if s["retention_days"] else ""
+        own = f" owner {s['owner']}" if s["owner"] else ""
+        print(f"#{s['id']} {s['name']} [{s['kind']} {flags}] tags: {tags} | areas: {ars} | "
               f"{s['tokens']:,}/{cap} tokens{pct} [{s['state']}] {s['over_budget_policy']} | "
-              f"last: {s['last_status'] or 'never'}")
+              f"schedule: {sched}{ret}{own} | last: {s['last_status'] or 'never'}")
     print(f"{len(rows)} source(s)")
 
 
@@ -1355,7 +1382,8 @@ def source_sync(ctx: typer.Context, name: str = typer.Argument(...),
             if not s["path"]:
                 raise SystemExit("source has no path to enqueue")
             r = queue.enqueue([s["path"]], settings, recursive=True,
-                              label=f"source:{s['name']}", source_id=s["id"])
+                              label=f"source:{s['name']}", source_id=s["id"],
+                              priority=sources.REALTIME_PRIORITY if s["mode"] == "realtime" else 0)
             print(f"enqueued {r['enqueued']} from {s['name']} (job {r['job_id']})")
 
 
@@ -1485,18 +1513,20 @@ def sharepoint_watch(ctx: typer.Context,
                          help="seconds between delta syncs (polling safety net; "
                               "webhooks push instantly when configured)"),
                      cycles: int = typer.Option(0, "--cycles", help="stop after N cycles (0 = forever)")):
-    """Near-real-time sync of all enabled SharePoint sources: renews Graph
-    webhook subscriptions (DOCGRAPH_SP_WEBHOOK_URL) and delta-polls every cycle
-    so dropped notifications never stall ingestion."""
+    """Source scheduler + near-real-time SharePoint sync: renews Graph webhook
+    subscriptions (DOCGRAPH_SP_WEBHOOK_URL), delta-polls every cycle so dropped
+    notifications never stall ingestion, runs registered sources whose schedule
+    is due (realtime folders every cycle), and applies retention hourly."""
     import os as _os
     import time as _time
 
-    from . import db, sharepoint
+    from . import db, sharepoint, sources
 
     settings = _settings(ctx)
     creds = sharepoint.credentials_from_env()
     webhook_url = _os.getenv("DOCGRAPH_SP_WEBHOOK_URL", "")
     n = 0
+    last_retention = 0.0
     while True:
         with db.connection(settings) as conn:
             for s in db.sharepoint_sources(conn):
@@ -1514,6 +1544,19 @@ def sharepoint_watch(ctx: typer.Context,
                           flush=True)
                 except Exception as e:  # noqa: BLE001 - keep the watch loop alive
                     print(f"[{s['name']}] sync error: {e}", flush=True)
+            try:
+                for r in sources.run_due(conn, settings):
+                    print(f"[schedule:{r['name']}] {r['status']}", flush=True)
+            except Exception as e:  # noqa: BLE001 - keep the watch loop alive
+                print(f"scheduler error: {e}", flush=True)
+            if _time.time() - last_retention >= 3600:
+                try:
+                    for p in sources.apply_retention(conn):
+                        print(f"[retention:{p['source']}] pruned {p['documents']} docs, "
+                              f"{p['facts']} facts", flush=True)
+                except Exception as e:  # noqa: BLE001
+                    print(f"retention error: {e}", flush=True)
+                last_retention = _time.time()
         n += 1
         if cycles and n >= cycles:
             break

@@ -203,6 +203,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def conn():
         return db.connection(app.state.settings)
 
+    def _sensitive_ok(request: Request) -> bool:
+        # sensitive-source content is privileged; open dev mode sees everything
+        user = getattr(request.state, "user", None)
+        return user is None or user["role"] in ("admin", "ontologist")
+
+    def _guard_doc(c, doc_id: str, request: Request) -> None:
+        if _sensitive_ok(request):
+            return
+        row = c.execute(
+            "SELECT sensitive FROM pro_documents WHERE id = %s", (doc_id,)
+        ).fetchone()
+        if row and row[0]:
+            user = getattr(request.state, "user", None) or {}
+            db.audit(c, "sensitive_access_denied",
+                     {"doc_id": doc_id, "user": user.get("username")}, "api")
+            c.commit()
+            raise HTTPException(404, f"No document {doc_id}")
+
     @app.get("/health")
     def health():
         with conn() as c:
@@ -370,6 +388,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/search")
     def do_search(
+        request: Request,
         q: str, as_of: str | None = None, known_at: str | None = None,
         limit: int = 10, mode: str = "hybrid",
         predicate: str | None = None, doc_id: str | None = None,
@@ -380,11 +399,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 c, q, app.state.settings, get_embedder(app.state.settings, c),
                 as_of=as_of, known_at=known_at, limit=limit, mode=mode,
                 predicate=predicate, doc_id=doc_id, min_confidence=min_confidence,
+                show_sensitive=_sensitive_ok(request),
             )
         return [h.as_dict() for h in hits]
 
     @app.get("/search/graph")
     def search_graph(
+        request: Request,
         q: str, as_of: str | None = None, known_at: str | None = None,
         limit: int = 10, hops: int = 1,
     ):
@@ -392,36 +413,49 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return search.search_graph(
                 c, q, app.state.settings, get_embedder(app.state.settings, c),
                 as_of=as_of, known_at=known_at, limit=limit, hops=hops,
+                show_sensitive=_sensitive_ok(request),
             )
 
     @app.get("/graph/view")
     def graph_view(
+        request: Request,
         entity: str | None = None, hops: int = 2, limit: int = 120,
         as_of: str | None = None, known_at: str | None = None,
     ):
         with conn() as c:
             return analytics.graph_view(
-                c, entity=entity, hops=hops, limit=limit, as_of=as_of, known_at=known_at
+                c, entity=entity, hops=hops, limit=limit, as_of=as_of, known_at=known_at,
+                show_sensitive=_sensitive_ok(request),
             )
 
     @app.get("/facts/{fact_id}/history")
-    def fact_hist(fact_id: int):
+    def fact_hist(fact_id: int, request: Request):
         with conn() as c:
+            if not _sensitive_ok(request):
+                row = c.execute(
+                    "SELECT d.sensitive FROM pro_facts f "
+                    "JOIN pro_documents d ON d.id = f.doc_id WHERE f.id = %s",
+                    (fact_id,)).fetchone()
+                if row and row[0]:
+                    raise HTTPException(404, f"No fact {fact_id}")
             return history.fact_history(c, fact_id)
 
     @app.get("/history")
-    def term_hist(term: str, known_at: str | None = None):
+    def term_hist(request: Request, term: str, known_at: str | None = None):
         with conn() as c:
-            return history.term_history(c, term, known_at)
+            return history.term_history(c, term, known_at,
+                                        show_sensitive=_sensitive_ok(request))
 
     @app.get("/documents")
-    def documents(limit: int = 200, offset: int = 0):
+    def documents(request: Request, limit: int = 200, offset: int = 0):
         limit, offset = max(1, min(limit, 1000)), max(0, offset)
+        ok = _sensitive_ok(request)
         with conn() as c:
             rows = c.execute(
                 "SELECT id, title, doc_type, sha256, path, meta, ingested_at "
-                "FROM pro_documents ORDER BY ingested_at LIMIT %s OFFSET %s",
-                (limit, offset),
+                "FROM pro_documents WHERE %s OR NOT sensitive "
+                "ORDER BY ingested_at LIMIT %s OFFSET %s",
+                (ok, limit, offset),
             ).fetchall()
         return [
             {"id": i, "title": t, "doc_type": dt, "sha256": s, "path": p,
@@ -430,13 +464,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ]
 
     @app.get("/entities")
-    def entities(limit: int = 200, offset: int = 0):
+    def entities(request: Request, limit: int = 200, offset: int = 0):
         limit, offset = max(1, min(limit, 1000)), max(0, offset)
+        ok = _sensitive_ok(request)
         with conn() as c:
             # page the entities first (unique canonical index), then fetch only
-            # this page's aliases — never a GROUP BY over the whole corpus
+            # this page's aliases — never a GROUP BY over the whole corpus.
+            # Unprivileged roles skip entities that only occur in sensitive docs.
+            vis = "" if ok else (
+                "WHERE EXISTS (SELECT 1 FROM pro_facts f "
+                "JOIN pro_documents d ON d.id = f.doc_id "
+                "WHERE (f.subject = e.canonical OR f.object = e.canonical) "
+                "AND NOT d.sensitive)")
             rows = c.execute(
-                "SELECT id, canonical, type FROM pro_entities "
+                f"SELECT id, canonical, type FROM pro_entities e {vis} "
                 "ORDER BY canonical LIMIT %s OFFSET %s", (limit, offset),
             ).fetchall()
             aliases: dict[int, list] = {}
@@ -453,24 +494,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ]
 
     @app.get("/analytics/pagerank")
-    def pr(as_of: str | None = None, known_at: str | None = None, top: int = 20):
+    def pr(request: Request, as_of: str | None = None, known_at: str | None = None,
+           top: int = 20):
         with conn() as c:
-            return analytics.pagerank(c, as_of, known_at, top)
+            return analytics.pagerank(c, as_of, known_at, top,
+                                      show_sensitive=_sensitive_ok(request))
 
     @app.get("/analytics/communities")
-    def comm(as_of: str | None = None, known_at: str | None = None):
+    def comm(request: Request, as_of: str | None = None, known_at: str | None = None):
         with conn() as c:
-            return analytics.communities(c, as_of, known_at)
+            return analytics.communities(c, as_of, known_at,
+                                         show_sensitive=_sensitive_ok(request))
 
     @app.get("/analytics/paths")
-    def pth(source: str, target: str, as_of: str | None = None, known_at: str | None = None):
+    def pth(request: Request, source: str, target: str,
+            as_of: str | None = None, known_at: str | None = None):
         with conn() as c:
-            return analytics.paths(c, source, target, as_of, known_at)
+            return analytics.paths(c, source, target, as_of, known_at,
+                                   show_sensitive=_sensitive_ok(request))
 
     @app.get("/analytics/neighbors")
-    def nbr(entity: str, depth: int = 1, as_of: str | None = None, known_at: str | None = None):
+    def nbr(request: Request, entity: str, depth: int = 1,
+            as_of: str | None = None, known_at: str | None = None):
         with conn() as c:
-            return analytics.neighbors(c, entity, depth, as_of, known_at)
+            return analytics.neighbors(c, entity, depth, as_of, known_at,
+                                       show_sensitive=_sensitive_ok(request))
 
     @app.post("/facts/{fact_id}/correct")
     def correct(fact_id: int, body: CorrectBody):
@@ -924,20 +972,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return events.run_events(app.state.settings, run_id)
 
     @app.get("/documents/{doc_id}/metrics")
-    def doc_metrics(doc_id: str):
+    def doc_metrics(doc_id: str, request: Request):
         with conn() as c:
+            _guard_doc(c, doc_id, request)
             return db.doc_metrics(c, doc_id)
 
     @app.get("/documents/{doc_id}/usage")
-    def doc_usage(doc_id: str):
+    def doc_usage(doc_id: str, request: Request):
         with conn() as c:
+            _guard_doc(c, doc_id, request)
             return cost.doc_usage(c, doc_id)
 
     @app.get("/documents/{doc_id}/versions")
-    def doc_versions(doc_id: str):
+    def doc_versions(doc_id: str, request: Request):
         """Version lineage of the document's source: every ingested version,
         oldest first, with fact counts and supersession pointers."""
         with conn() as c:
+            _guard_doc(c, doc_id, request)
             row = c.execute(
                 "SELECT source_uri FROM pro_documents WHERE id = %s", (doc_id,)
             ).fetchone()
@@ -964,9 +1015,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         }
 
     @app.get("/usage")
-    def usage_top(limit: int = 50):
+    def usage_top(request: Request, limit: int = 50):
         with conn() as c:
-            return cost.top_usage(c, limit)
+            return cost.top_usage(c, limit, show_sensitive=_sensitive_ok(request))
 
     @app.get("/reprocessed")
     def reprocessed(limit: int = 100):
@@ -1149,9 +1200,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return report
 
     @app.get("/review-queue")
-    def review_queue(limit: int = 50, impact: bool = False, strategy: str = "confidence"):
+    def review_queue(request: Request, limit: int = 50, impact: bool = False,
+                     strategy: str = "confidence"):
         with conn() as c:
-            return improve.review_queue(c, limit, impact=impact, strategy=strategy)
+            return improve.review_queue(c, limit, impact=impact, strategy=strategy,
+                                        show_sensitive=_sensitive_ok(request))
 
     @app.get("/calibration")
     def calibration():
@@ -1299,7 +1352,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     policy=body.get("over_budget_policy", "stop"),
                     vocab_name=body.get("vocab") or None,
                     vocab_mode=body.get("vocab_mode") or None,
-                    model_override=body.get("model") or None, actor="api")
+                    model_override=body.get("model") or None,
+                    mode=body.get("mode"), sensitive=body.get("sensitive"),
+                    freq=body.get("schedule_freq"), minutes=body.get("schedule_minutes"),
+                    at_time=body.get("schedule_time"), weekday=body.get("schedule_weekday"),
+                    retention_days=body.get("retention_days"), owner=body.get("owner"),
+                    allowed_formats=body.get("allowed_formats"), actor="api")
             except SystemExit as e:
                 raise HTTPException(400, str(e))
 
@@ -1334,7 +1392,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 if not src["path"]:
                     raise HTTPException(400, "source has no path to enqueue")
                 return queue.enqueue([src["path"]], settings, recursive=True,
-                                     label=f"source:{src['name']}", source_id=source_id)
+                                     label=f"source:{src['name']}", source_id=source_id,
+                                     priority=(sources.REALTIME_PRIORITY
+                                               if src["mode"] == "realtime" else 0))
             except SystemExit as e:
                 raise HTTPException(409 if "budget" in str(e) else 400, str(e))
 
@@ -1364,8 +1424,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"run_id": emitter.run_id, "status": "started", "doc_id": doc_id}
 
     @app.get("/documents/{doc_id}/graph")
-    def doc_graph(doc_id: str):
+    def doc_graph(doc_id: str, request: Request):
         with conn() as c:
+            _guard_doc(c, doc_id, request)
             doc = c.execute(
                 "SELECT id, title, doc_type, path, meta, ingested_at "
                 "FROM pro_documents WHERE id = %s",

@@ -854,8 +854,8 @@
       </div>
       <table>
         <caption>Registered ingestion origins — SharePoint libraries, server folders and upload batches</caption>
-        <thead><tr><th>Source</th><th>Kind</th><th>Tags</th><th>Business areas</th>
-          <th>Budget</th><th>Spent (period)</th><th>Policy</th><th>Last run</th><th>Action</th></tr></thead>
+        <thead><tr><th>Source</th><th>Mode / kind</th><th>Tags</th><th>Business areas</th>
+          <th>Schedule</th><th>Budget</th><th>Spent (period)</th><th>Policy</th><th>Last run</th><th>Action</th></tr></thead>
         <tbody id="src-rows"></tbody>
       </table>
       <div class="empty" id="src-empty">No data sources registered — add one below.</div>
@@ -887,6 +887,27 @@
           <select id="src-policy"><option value="stop">stop — hold new documents</option><option value="warn">warn — keep ingesting</option></select></div>
         <div class="field"><label for="src-vocab">Vocabulary (optional)</label>
           <input type="text" id="src-vocab" placeholder="controlled vocabulary name"></div>
+        <div class="field"><label for="src-mode">Processing mode</label>
+          <select id="src-mode"><option value="batch">batch — on schedule</option><option value="realtime">real-time — priority lane, every cycle</option></select></div>
+        <div class="field"><label for="src-owner">Owner / team</label>
+          <input type="text" id="src-owner" placeholder="e.g. Cardiology Data Team"></div>
+        <div class="field"><label for="src-retention">Retention (days; blank = keep forever)</label>
+          <input type="number" id="src-retention" min="1" placeholder="e.g. 365"></div>
+        <div class="field"><label for="src-formats">Allowed formats (comma-separated; blank = all)</label>
+          <input type="text" id="src-formats" placeholder="pdf, docx, md"></div>
+      </div>
+      <div class="checks" style="margin-top:10px">
+        <label><input type="checkbox" id="src-sensitive"> sensitive — content visible only to admin &amp; ontologist</label>
+      </div>
+      <div class="up-grid" style="margin-top:8px">
+        <div class="field"><label for="src-freq">Schedule</label>
+          <select id="src-freq"><option value="manual">manual (run on demand)</option><option value="interval">every N minutes</option><option value="hourly">hourly</option><option value="daily">daily at time</option><option value="weekly">weekly on day at time</option></select></div>
+        <div class="field" id="src-minutes-field" hidden><label for="src-minutes">Every N minutes</label>
+          <input type="number" id="src-minutes" min="1" value="60"></div>
+        <div class="field" id="src-time-field" hidden><label for="src-time">Time (24h)</label>
+          <input type="text" id="src-time" placeholder="02:00" value="02:00"></div>
+        <div class="field" id="src-weekday-field" hidden><label for="src-weekday">Weekday</label>
+          <select id="src-weekday"><option value="0">Monday</option><option value="1">Tuesday</option><option value="2">Wednesday</option><option value="3">Thursday</option><option value="4">Friday</option><option value="5">Saturday</option><option value="6">Sunday</option></select></div>
       </div>
       <div class="up-grid" id="src-sp-fields" hidden>
         <div class="field"><label for="src-backend">Backend</label>
@@ -3018,11 +3039,22 @@ async function pollSources() {
       const ars = (s.business_areas || []).map((t) => "<span class='chip'>" + esc(t) + "</span>").join(" ") || "—";
       const budget = s.budget_tokens ? fmtN(s.budget_tokens) + " / " + esc(s.budget_period) : "no cap";
       const spent = fmtN(s.tokens) + (s.pct != null ? " (" + s.pct + "%)" : "");
+      const modeB = s.mode === "realtime"
+        ? "<span class='badge running'>real-time</span>" : "<span class='badge'>batch</span>";
+      const sensB = s.sensitive ? " <span class='badge failed'>sensitive</span>" : "";
+      let sched = esc(s.schedule_freq);
+      if (s.schedule_freq === "interval") sched += " " + s.schedule_minutes + "m";
+      else if (s.schedule_freq === "daily") sched += " " + esc(s.schedule_time || "");
+      else if (s.schedule_freq === "weekly") sched += " " + ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"][s.schedule_weekday || 0] + " " + esc(s.schedule_time || "");
+      if (s.next_run) sched += "<div class='path'>next: " + esc(s.next_run.replace("T", " ").slice(0, 16)) + "</div>";
+      const own = s.owner ? "<div class='path'>" + esc(s.owner) + "</div>" : "";
+      const ret = s.retention_days ? "<div class='path'>retention " + s.retention_days + "d</div>" : "";
       tr.innerHTML =
-        "<td><div class='doc'>" + esc(s.name) + "</div><div class='path'>" + esc(s.path || "") + "</div></td>" +
-        "<td><span class='badge'>" + esc(s.kind) + "</span></td>" +
+        "<td><div class='doc'>" + esc(s.name) + "</div><div class='path'>" + esc(s.path || "") + "</div>" + own + ret + "</td>" +
+        "<td>" + modeB + " <span class='badge'>" + esc(s.kind) + "</span>" + sensB + "</td>" +
         "<td>" + tags + "</td>" +
         "<td>" + ars + "</td>" +
+        "<td class='time'>" + sched + "</td>" +
         "<td class='time'>" + budget + "</td>" +
         "<td class='facts'>" + spent + " " + areaBadge(s.state) + "</td>" +
         "<td class='time'>" + esc(s.over_budget_policy) + "</td>" +
@@ -3045,9 +3077,18 @@ async function pollSources() {
       $("src-warn").value = s.warn_pct;
       $("src-policy").value = s.over_budget_policy;
       $("src-vocab").value = s.vocab_name || "";
+      $("src-mode").value = s.mode || "batch";
+      $("src-sensitive").checked = !!s.sensitive;
+      $("src-owner").value = s.owner || "";
+      $("src-retention").value = s.retention_days != null ? s.retention_days : "";
+      $("src-formats").value = (s.allowed_formats || []).join(", ");
+      $("src-freq").value = s.schedule_freq || "manual";
+      $("src-minutes").value = s.schedule_minutes || 60;
+      $("src-time").value = s.schedule_time || "02:00";
+      $("src-weekday").value = String(s.schedule_weekday != null ? s.schedule_weekday : 0);
       const sel = $("src-areas");
       for (const o of sel.options) o.selected = (s.business_areas || []).includes(o.value);
-      toggleSrcKind();
+      toggleSrcKind(); toggleSrcFreq();
       $("src-name").scrollIntoView({ behavior: "smooth", block: "center" });
     }));
     tb.querySelectorAll("[data-ssync]").forEach((b) => b.addEventListener("click", async () => {
@@ -3076,7 +3117,14 @@ function toggleSrcKind() {
   $("src-sp-hint").hidden = !sp;
   $("src-path-field").style.display = sp ? "none" : "";
 }
+function toggleSrcFreq() {
+  const f = $("src-freq").value;
+  $("src-minutes-field").hidden = f !== "interval";
+  $("src-time-field").hidden = !(f === "daily" || f === "weekly");
+  $("src-weekday-field").hidden = f !== "weekly";
+}
 $("src-kind").addEventListener("change", toggleSrcKind);
+$("src-freq").addEventListener("change", toggleSrcFreq);
 $("src-refresh").addEventListener("click", pollSources);
 
 async function saveSource(runNow) {
@@ -3102,13 +3150,21 @@ async function saveSource(runNow) {
     } else if (kind === "folder" && !$("src-path").value.trim()) {
       throw new Error("Folder path is required for folder sources.");
     }
+    const freq = $("src-freq").value;
     const r = await fetch("/sources", { method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name, kind, path: $("src-path").value.trim(),
         tags: splitTags($("src-tags").value), areas,
         budget_tokens: numOrNull("src-budget"), budget_period: $("src-period").value,
         warn_pct: Number($("src-warn").value) || 80, over_budget_policy: policy,
-        vocab: $("src-vocab").value.trim() }) });
+        vocab: $("src-vocab").value.trim(),
+        mode: $("src-mode").value, sensitive: $("src-sensitive").checked,
+        schedule_freq: freq,
+        schedule_minutes: freq === "interval" ? (Number($("src-minutes").value) || 60) : null,
+        schedule_time: (freq === "daily" || freq === "weekly") ? $("src-time").value.trim() : null,
+        schedule_weekday: freq === "weekly" ? Number($("src-weekday").value) : null,
+        retention_days: numOrNull("src-retention"), owner: $("src-owner").value.trim(),
+        allowed_formats: splitTags($("src-formats").value) }) });
     const j = await r.json();
     if (!r.ok) throw new Error(j.detail || "save failed");
     res.textContent = "Saved source '" + j.name + "'.";

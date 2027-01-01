@@ -279,7 +279,7 @@ def drift_report(conn, recent_minutes: int = 120, audit: bool = True) -> dict:
 
 
 def review_queue(conn, limit: int = 50, impact: bool = False,
-                 strategy: str = "confidence") -> list[dict]:
+                 strategy: str = "confidence", show_sensitive: bool = True) -> list[dict]:
     """Active learning: facts most worth human review, by sampling strategy.
 
     - confidence (default): lowest-confidence visible facts (fast SQL; dashboard).
@@ -293,7 +293,7 @@ def review_queue(conn, limit: int = 50, impact: bool = False,
 
     if impact:
         strategy = "impact"
-    p = db.defaults(conn, None, None)
+    p = db.defaults(conn, None, None, show_sensitive=show_sensitive)
 
     if strategy == "committee":
         ids = [r[0] for r in conn.execute(
@@ -352,7 +352,7 @@ def review_queue(conn, limit: int = 50, impact: bool = False,
     cal = confidence.calibration_map(conn)
     counts = db.corroboration_counts(conn)
     known = frozenset(Ontology.load().predicates)
-    g = analytics.build_graph(conn)
+    g = analytics.build_graph(conn, show_sensitive=show_sensitive)
     simple = nx.DiGraph()
     for u, v in g.edges():
         if u != v:

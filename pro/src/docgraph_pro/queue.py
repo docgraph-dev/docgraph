@@ -97,6 +97,11 @@ def enqueue(
             vocab_mode = vocab_mode or src["vocab_mode"]
             vocab_version = vocab_version if vocab_version is not None else src["vocab_version"]
             model_override = model_override or src["model_override"]
+            if not priority and src["mode"] == "realtime":
+                priority = sources_mod.REALTIME_PRIORITY
+            if src["allowed_formats"]:
+                fmts = set(src["allowed_formats"])
+                files = [p for p in files if p.suffix.lower().lstrip(".") in fmts]
         over_budget_policy = over_budget_policy or "stop"
         if over_budget_policy not in areas_mod.POLICIES:
             raise SystemExit(f"over_budget_policy must be one of {areas_mod.POLICIES}")
