@@ -381,12 +381,14 @@ def review_queue(conn, limit: int = 50, impact: bool = False,
     return out[:limit]
 
 
-def improve_cycle(conn) -> dict:
+def improve_cycle(conn, settings=None) -> dict:
     """One autonomous improvement cycle: re-mine the feedback store (aliases,
     positive + negative examples, binned + feature calibration), re-learn cost-aware
-    and ML-tier routing, and check drift. Drift degradation triggers the re-learning
-    above (already run) and is audited. Designed to be called on a schedule."""
-    from . import learning, vocab
+    and ML-tier routing, check drift, and adapt run profiles (learn defaults per
+    doc_type x format, roll back degraded profiles, run budget-capped exploration
+    trials). Designed to be called on a schedule."""
+    from . import learning, profiles, runtime_config, vocab
+    from .config import Settings
 
     learned = learning.learn(conn)
     routing = learn_routing(conn)
@@ -395,6 +397,22 @@ def improve_cycle(conn) -> dict:
     if drift.get("degraded"):
         db.audit(conn, "drift_relearn",
                  {"verified_drop": drift.get("verified_drop")}, "auto-improve")
+    # adaptive run profiles: autonomous within statistical safety gates
+    cfg = runtime_config.get_config(conn)
+    auto_apply = cfg.get("profiles.auto_apply")
+    auto_apply = True if auto_apply is None else auto_apply
+    min_sample = cfg.get("profiles.min_sample") or 8
+    profile_changes = profiles.learn_profiles(conn, min_sample=min_sample,
+                                              auto_apply=auto_apply)
+    profile_rollbacks = profiles.check_drift(conn)
+    trials = []
+    if cfg.get("profiles.explore_enabled"):
+        budget = cfg.get("profiles.explore_budget")
+        budget = 200000 if budget is None else budget
+        if settings is None:
+            settings = runtime_config.effective_settings(Settings.from_env(), cfg)
+        trials = profiles.explore(conn, settings, budget_tokens=budget,
+                                  min_sample=min_sample, auto_apply=auto_apply)
     # vocabulary self-correction: mine OOV/mislink proposals for ontologist
     # review, and auto-rollback a degraded version once evidence is sufficient
     proposals = vocab.mine_proposals(conn)
@@ -411,7 +429,11 @@ def improve_cycle(conn) -> dict:
               "negatives": learned["negatives_mined"],
               "routing_rows": len(routing), "ml_rows": len(ml_routing),
               "drift_degraded": bool(drift.get("degraded")),
+              "profile_changes": len(profile_changes),
+              "profile_rollbacks": len(profile_rollbacks), "profile_trials": len(trials),
               "vocab_proposals": proposals, "vocab_rollbacks": len(vocab_alerts)}, "auto-improve")
     conn.commit()
     return {"learn": learned, "routing": routing, "ml_routing": ml_routing, "drift": drift,
+            "profile_changes": profile_changes, "profile_rollbacks": profile_rollbacks,
+            "profile_trials": trials,
             "vocab_proposals": proposals, "vocab_alerts": vocab_alerts}

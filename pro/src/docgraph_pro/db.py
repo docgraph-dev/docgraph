@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS pro_documents (
     vocab_name TEXT,
     vocab_mode TEXT,
     vocab_version BIGINT,
+    format TEXT,
     ingested_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 -- idx_documents_source (source_uri, version DESC) is created in migrate()
@@ -157,7 +158,9 @@ CREATE TABLE IF NOT EXISTS pro_doc_metrics (
     tier1_score REAL,
     escalated BOOLEAN NOT NULL DEFAULT FALSE,
     reprocess_reason TEXT,
-    vocab_id BIGINT
+    vocab_id BIGINT,
+    chunk_size INT,
+    model TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_doc_metrics ON pro_doc_metrics (doc_id, id DESC);
 
@@ -375,6 +378,34 @@ CREATE TABLE IF NOT EXISTS pro_calibration_model (
     n INT NOT NULL DEFAULT 0,
     accuracy REAL,
     trained_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS pro_run_profiles (
+    id BIGSERIAL PRIMARY KEY,
+    doc_type TEXT NOT NULL,
+    format TEXT NOT NULL DEFAULT '*',
+    settings JSONB NOT NULL DEFAULT '{}',
+    metrics JSONB NOT NULL DEFAULT '{}',
+    score REAL,
+    status TEXT NOT NULL DEFAULT 'active',
+    pinned BOOLEAN NOT NULL DEFAULT FALSE,
+    superseded_by BIGINT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_run_profiles_active
+    ON pro_run_profiles (doc_type, format) WHERE status = 'active';
+CREATE TABLE IF NOT EXISTS pro_profile_trials (
+    id BIGSERIAL PRIMARY KEY,
+    doc_type TEXT NOT NULL,
+    format TEXT NOT NULL DEFAULT '*',
+    challenger JSONB NOT NULL DEFAULT '{}',
+    incumbent JSONB NOT NULL DEFAULT '{}',
+    sample_docs INT NOT NULL DEFAULT 0,
+    tokens_spent BIGINT NOT NULL DEFAULT 0,
+    challenger_acc REAL,
+    incumbent_acc REAL,
+    verdict TEXT NOT NULL DEFAULT 'inconclusive',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE TABLE IF NOT EXISTS pro_models (
@@ -851,6 +882,9 @@ def migrate(conn: Connection, dim: int) -> None:
     conn.execute(
         "ALTER TABLE pro_vocabularies ADD COLUMN IF NOT EXISTS change_class TEXT NOT NULL DEFAULT 'initial'"
     )
+    conn.execute("ALTER TABLE pro_documents ADD COLUMN IF NOT EXISTS format TEXT")
+    for col, ddl in (("chunk_size", "INT"), ("model", "TEXT")):
+        conn.execute(f"ALTER TABLE pro_doc_metrics ADD COLUMN IF NOT EXISTS {col} {ddl}")
     conn.execute("ALTER TABLE pro_doc_metrics ADD COLUMN IF NOT EXISTS vocab_id BIGINT")
     conn.execute(
         "INSERT INTO pro_settings(key, value) VALUES ('vector_dim', %s) "
@@ -909,7 +943,8 @@ def truncate_all(conn: Connection) -> None:
         "pro_sharepoint_sources, pro_daily_metrics, pro_vocab_terms, pro_vocab_predicates, "
         "pro_vocabularies, pro_vocab_validations, pro_vocab_oov, pro_vocab_proposals, "
         "pro_vocab_links, pro_reference_triples, pro_reference_graphs, "
-        "pro_sessions, pro_users, pro_models RESTART IDENTITY CASCADE"
+        "pro_sessions, pro_users, pro_models, pro_profile_trials, pro_run_profiles "
+        "RESTART IDENTITY CASCADE"
     )
     conn.commit()
     from . import analytics, embeddings, runtime_config, vocab  # lazy: they import db
@@ -925,7 +960,8 @@ def record_doc_metrics(conn, doc_id: str, kind: str, proposed: int, kept: int,
                        methods: list[str], verified_rate: float | None = None,
                        extraction_tier: str = "llm", tier1_score: float | None = None,
                        escalated: bool = False, reprocess_reason: str | None = None,
-                       vocab_id: int | None = None) -> dict:
+                       vocab_id: int | None = None, chunk_size: int | None = None,
+                       model: str | None = None) -> dict:
     gate_rate = kept / proposed if proposed else 0.0
     mean_conf = sum(confs) / len(confs) if confs else 0.0
     anchor = sum(anchors) / len(anchors) if anchors else 0.0
@@ -933,11 +969,11 @@ def record_doc_metrics(conn, doc_id: str, kind: str, proposed: int, kept: int,
         "INSERT INTO pro_doc_metrics "
         "(doc_id, kind, proposed, kept, gate_rate, mean_conf, anchor_strength, "
         " verified_rate, facts_final, methods, extraction_tier, tier1_score, "
-        " escalated, reprocess_reason, vocab_id) "
-        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s) RETURNING id, at",
+        " escalated, reprocess_reason, vocab_id, chunk_size, model) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s,%s,%s) RETURNING id, at",
         (doc_id, kind, proposed, kept, gate_rate, mean_conf, anchor,
          verified_rate, facts_final, json.dumps(methods), extraction_tier,
-         tier1_score, escalated, reprocess_reason, vocab_id),
+         tier1_score, escalated, reprocess_reason, vocab_id, chunk_size, model),
     ).fetchone()
     return {
         "doc_id": doc_id, "kind": kind, "proposed": proposed, "kept": kept,

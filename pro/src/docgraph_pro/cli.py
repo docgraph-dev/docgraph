@@ -1061,11 +1061,12 @@ def review_queue(ctx: typer.Context, limit: int = typer.Option(50, "--limit"),
 @app.command(name="improve-cycle")
 def improve_cycle(ctx: typer.Context, as_json: bool = typer.Option(False, "--json")):
     """Run one autonomous improvement cycle: re-mine feedback (aliases, +/- examples,
-    calibration), re-learn routing, and check drift."""
+    calibration), re-learn routing, check drift, and adapt run profiles."""
     from . import db, improve
 
-    with db.connection(_settings(ctx)) as conn:
-        summary = improve.improve_cycle(conn)
+    settings = _settings(ctx)
+    with db.connection(settings) as conn:
+        summary = improve.improve_cycle(conn, settings=settings)
     if as_json:
         print(jsonlib.dumps(summary, indent=2, default=str))
         return
@@ -1077,6 +1078,9 @@ def improve_cycle(ctx: typer.Context, as_json: bool = typer.Option(False, "--jso
     if fc:
         print(f"feature calibration: n={fc['n']} accuracy={fc['accuracy']}")
     print(f"drift degraded: {summary['drift'].get('degraded')}")
+    print(f"profiles: {len(summary['profile_changes'])} change(s), "
+          f"{len(summary['profile_rollbacks'])} rollback(s), "
+          f"{len(summary['profile_trials'])} trial(s)")
 
 
 @app.command(name="auto-improve")
@@ -1092,7 +1096,7 @@ def auto_improve(ctx: typer.Context,
     n = 0
     while True:
         with db.connection(settings) as conn:
-            summary = improve.improve_cycle(conn)
+            summary = improve.improve_cycle(conn, settings=settings)
         n += 1
         ln = summary["learn"]
         print(f"[cycle {n}] aliases {len(ln['aliases_promoted'])}, "
@@ -1101,6 +1105,105 @@ def auto_improve(ctx: typer.Context,
         if cycles and n >= cycles:
             break
         _time.sleep(interval)
+
+
+@app.command(name="profiles")
+def profiles_list(ctx: typer.Context,
+                  history: bool = typer.Option(False, "--history", help="include superseded"),
+                  as_json: bool = typer.Option(False, "--json")):
+    """List adaptive run profiles (learned defaults per doc_type x format)."""
+    from . import db, profiles
+
+    with db.connection(_settings(ctx)) as conn:
+        rows = profiles.list_profiles(conn, include_history=history)
+    if as_json:
+        print(jsonlib.dumps(rows, indent=2))
+        return
+    for p in rows:
+        m = p["metrics"] or {}
+        s = p["settings"] or {}
+        levers = ", ".join(f"{k}={s[k]}" for k in profiles.LEVERS if s.get(k) is not None)
+        pin = " [PINNED]" if p["pinned"] else ""
+        print(f"#{p['id']} {p['doc_type']} x {p['format']} ({p['status']}){pin}: "
+              f"acc {m.get('verified_rate', 0):.2f}, {m.get('tokens_per_doc', 0)} tok/doc, "
+              f"{m.get('seconds_per_doc', 0):.1f} s/doc, n={m.get('n', 0)} | {levers}")
+    print(f"{len(rows)} profile(s)")
+
+
+@app.command(name="profile-pin")
+def profile_pin(ctx: typer.Context, profile_id: int = typer.Argument(...),
+                unpin: bool = typer.Option(False, "--unpin")):
+    """Pin (freeze) or unpin a run profile so learning never replaces it."""
+    from . import db, profiles
+
+    with db.connection(_settings(ctx)) as conn:
+        r = profiles.set_pinned(conn, profile_id, not unpin, actor="cli")
+    print(f"profile #{r['id']} {'pinned' if r['pinned'] else 'unpinned'}")
+
+
+@app.command(name="profiles-learn")
+def profiles_learn(ctx: typer.Context,
+                   min_sample: int = typer.Option(8, "--min-sample"),
+                   no_apply: bool = typer.Option(False, "--no-apply", help="dry run"),
+                   as_json: bool = typer.Option(False, "--json")):
+    """Learn run-profile defaults from measured accuracy/cost; applies confident
+    improvements unless --no-apply."""
+    from . import db, profiles
+
+    with db.connection(_settings(ctx)) as conn:
+        changes = profiles.learn_profiles(conn, min_sample=min_sample,
+                                          auto_apply=not no_apply, actor="cli")
+    if as_json:
+        print(jsonlib.dumps(changes, indent=2))
+        return
+    for ch in changes:
+        print(f"{ch['doc_type']} x {ch['format']}: profile #{ch['profile_id']} "
+              f"({ch['reason']}) acc {ch['metrics']['verified_rate']:.2f}, "
+              f"{ch['metrics']['tokens_per_doc']} tok/doc")
+    print(f"{len(changes)} profile change(s){' (dry run)' if no_apply else ''}")
+
+
+@app.command(name="profiles-explore")
+def profiles_explore(ctx: typer.Context,
+                     budget: int = typer.Option(200000, "--budget", help="tokens/day cap"),
+                     sample: int = typer.Option(6, "--sample", help="docs per trial"),
+                     no_apply: bool = typer.Option(False, "--no-apply", help="dry run"),
+                     as_json: bool = typer.Option(False, "--json")):
+    """Run budget-capped champion/challenger trials (dry re-extraction, no facts
+    written); promotes confident improvements unless --no-apply."""
+    from . import db, profiles
+
+    settings = _settings(ctx)
+    with db.connection(settings) as conn:
+        results = profiles.explore(conn, settings, budget_tokens=budget, sample=sample,
+                                   auto_apply=not no_apply, actor="cli")
+    if as_json:
+        print(jsonlib.dumps(results, indent=2))
+        return
+    for r in results:
+        print(f"{r['doc_type']} x {r['format']}: {r['verdict']} "
+              f"(challenger {r['challenger_acc']:.2f} vs incumbent {r['incumbent_acc']:.2f}, "
+              f"{r['tokens_spent']} tokens)")
+    print(f"{len(results)} trial(s)")
+
+
+@app.command(name="profile-trials")
+def profile_trials(ctx: typer.Context,
+                   limit: int = typer.Option(50, "--limit"),
+                   as_json: bool = typer.Option(False, "--json")):
+    """List recent exploration trials with verdicts and token spend."""
+    from . import db, profiles
+
+    with db.connection(_settings(ctx)) as conn:
+        rows = profiles.list_trials(conn, limit=limit)
+    if as_json:
+        print(jsonlib.dumps(rows, indent=2))
+        return
+    for t in rows:
+        print(f"#{t['id']} {t['doc_type']} x {t['format']}: {t['verdict']} "
+              f"challenger {t['challenger_acc']:.2f} vs incumbent {t['incumbent_acc']:.2f} "
+              f"({t['sample_docs']} docs, {t['tokens_spent']} tokens) {t['created_at']}")
+    print(f"{len(rows)} trial(s)")
 
 
 @app.command(name="sharepoint-add")

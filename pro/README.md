@@ -308,7 +308,7 @@ Admin manages users in the dashboard's **Users & Roles** page or via CLI:
 
 | Role | Access |
 |---|---|
-| `admin` | everything, incl. user management, champion promotion, improve-cycle |
+| `admin` | everything, incl. user management, champion promotion, improve-cycle, run-profile learn/explore/pin |
 | `ontologist` | knowledge decisions: fact review/correct, aliases, vocabulary governance + proposals, reference graphs, relink/re-ingest orchestration, inference |
 | `data_engineer` | pipeline runs: ingest/enqueue/upload, queue retries, SharePoint sources/sync, refine, routing-learn |
 | `management` | read-only: dashboards, graph, search, reports, cost, exports |
@@ -469,6 +469,11 @@ correction, and measures/promotes better configurations — all append-only and 
     docgraph pro routing --doc-type policy   # recommended tier
     docgraph pro drift                       # recent verified-rate vs historical baseline
     docgraph pro review-queue                # lowest-confidence facts worth human review
+    docgraph pro profiles                    # learned run defaults per doc type × format
+    docgraph pro profiles-learn              # re-learn defaults from measured outcomes
+    docgraph pro profiles-explore            # budget-capped champion/challenger trials
+    docgraph pro profile-pin <id>            # freeze a profile (--unpin to release)
+    docgraph pro profile-trials              # trial history with verdicts + token spend
 
 - **Evaluation history**: every `pro evaluate` run records strict/relaxed P/R/F1, latency and
   config to `pro_evaluations`, so accuracy/cost trends are queryable. `GET /evaluations`.
@@ -496,10 +501,33 @@ correction, and measures/promotes better configurations — all append-only and 
   (`pro_calibration_model`) on feedback verdicts over evidence-coverage / predicate /
   confidence / corroboration features, applied at read time (fact rows stay immutable).
   `GET /calibration` (binned) · `GET /calibration/model`.
+- **Adaptive run profiles**: self-learning defaults **per type of run**, keyed by
+  `doc_type × format` (e.g. `article × pdf` vs `article × md`) with fallbacks
+  `(type, '*') → ('*', '*')`. A profile bundles the levers that shape a run — tier policy
+  (force LLM vs cascade), extraction model, chunk size, verify sample, cascade threshold —
+  and is learned from measured outcomes (verified/gate rate, tokens/doc, seconds/doc)
+  recorded on every ingest. The pipeline resolves the active profile per document and
+  applies it automatically. Promotion is **autonomous within statistical safety gates**:
+  minimum sample (default 8 docs), Wilson lower-bound ranking, and either a confident
+  accuracy gain or a ≥15% cost reduction with no accuracy regression. Degradation is
+  detected against the profile's recorded baseline and **auto-rolled-back** to the
+  superseded profile (Wilson upper bound, n≥10). Admins can **pin** any profile to freeze
+  it. Every activation/rollback/pin is audited; fact rows are never touched.
+  `GET /profiles` · `POST /admin/profiles/learn` · `POST /admin/profiles/{id}/pin`.
+- **Budget-capped exploration**: `pro profiles-explore` (or the improve cycle with
+  `profiles.explore_enabled`) re-extracts small samples of recent documents with a
+  mutated challenger config — a **dry run, no facts written** — compares Wilson bounds
+  against the incumbent, and promotes only confident improvements. Spend is capped by a
+  daily token budget (`profiles.explore_budget`, default 200k) tracked in
+  `pro_profile_trials`; every trial records its verdict and token cost.
+  `GET /profiles/trials` · `POST /admin/profiles/explore`.
 - **Autonomous improvement loop**: `pro improve-cycle` re-mines feedback (aliases, ±examples,
-  calibration), re-learns routing, and checks drift (degradation triggers re-learning);
+  calibration), re-learns routing, checks drift (degradation triggers re-learning), and
+  adapts run profiles (learn → drift rollback → optional exploration trials);
   `pro auto-improve --interval N` runs it on a schedule. `pro evaluate --auto-promote`
   promotes a challenger that beats the champion automatically. `POST /improve/cycle`.
+  Profile autonomy is configurable live from the admin console: `profiles.auto_apply`,
+  `profiles.min_sample`, `profiles.explore_enabled`, `profiles.explore_budget`.
 - **Reliable reasoning**: link prediction only uses facts above `min_confidence` (default
   0.7) and weights derived confidence by the weakest source × a per-rule reliability weight,
   so noisy extractions don't propagate into nonsense derived edges.
@@ -706,7 +734,10 @@ a before → after detail view.
   learning/graph coverage card.
 - **Self-improvement panels**: champion card, drift monitor (stable / DEGRADED), an
   evaluation-history F1 trend chart with inline **promote**, a cost-aware routing table with
-  **Learn routing**, and an active-learning review queue with accept / reject.
+  **Learn routing**, an active-learning review queue with accept / reject, and an
+  **adaptive run profiles** panel — active profile per type × format (tier policy, model,
+  chunk size, verified rate, tokens/doc, s/doc), admin **pin/unpin**, **Learn profiles** /
+  **Run trials** actions, and the exploration-trial history with verdicts and token spend.
 - **Interactive knowledge-graph viewer**: a self-contained force-directed graph (no external
   libraries) — entity-type colors, degree-sized nodes, predicate-labeled edges, drag / zoom /
   pan, hover tooltips, and click-to-expand a node's neighborhood. Search an entity or load the
@@ -735,7 +766,9 @@ FastAPI (`docgraph pro serve-api`), the same surface the dashboard uses.
 
 **Accuracy & self-improvement** — `POST /documents/{id}/refine` ·
 `GET /metrics/throughput` · `GET /metrics/stages` · `GET /evaluations` · `GET /champion` ·
-`POST /promote` · `GET /routing` · `POST /routing/learn` · `GET /drift` · `GET /review-queue`
+`POST /promote` · `GET /routing` · `POST /routing/learn` · `GET /drift` · `GET /review-queue` ·
+`GET /profiles` · `GET /profiles/trials` · `POST /admin/profiles/learn` ·
+`POST /admin/profiles/explore` · `POST /admin/profiles/{id}/pin` (admin only)
 
 **Cost & reports** — `GET /usage?limit=` · `GET /metrics/daily?days=` ·
 `GET /metrics/daily/export?days=&format=csv|json` · `GET /metrics/coverage`
@@ -776,6 +809,7 @@ FastAPI (`docgraph pro serve-api`), the same surface the dashboard uses.
 | Self-correction | `contradictions` · `feedback` |
 | Self-learning | `learn` · `export-training` |
 | Self-improvement | `evaluations` · `promote` · `champion` · `routing` · `drift` · `review-queue` · `improve-cycle` · `auto-improve` |
+| Adaptive profiles | `profiles` · `profiles-learn` · `profiles-explore` · `profile-pin` · `profile-trials` |
 | Users (RBAC) | `user-add` · `user-list` · `user-role` · `user-disable` · `user-password` |
 | Serve | `serve-api` · `serve-mcp` |
 

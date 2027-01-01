@@ -1105,7 +1105,61 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/improve/cycle")
     def improve_cycle():
         with conn() as c:
-            return improve.improve_cycle(c)
+            return improve.improve_cycle(c, settings=app.state.settings)
+
+    @app.get("/profiles")
+    def profiles_list(history: bool = False):
+        from . import profiles
+
+        with conn() as c:
+            return profiles.list_profiles(c, include_history=history)
+
+    @app.get("/profiles/trials")
+    def profiles_trials(limit: int = 50):
+        from . import profiles
+
+        with conn() as c:
+            return profiles.list_trials(c, limit=limit)
+
+    @app.post("/admin/profiles/{profile_id}/pin")
+    def profile_pin(profile_id: int, body: dict | None = None):
+        from . import profiles
+
+        body = body or {}
+        with conn() as c:
+            return profiles.set_pinned(c, profile_id, bool(body.get("pinned", True)),
+                                       actor="api")
+
+    @app.post("/admin/profiles/learn")
+    def profiles_learn(body: dict | None = None):
+        from . import profiles, runtime_config
+
+        body = body or {}
+        with conn() as c:
+            cfg = runtime_config.get_config(c)
+            min_sample = int(body.get("min_sample") or cfg.get("profiles.min_sample") or 8)
+            auto_apply = body.get("auto_apply")
+            if auto_apply is None:
+                auto_apply = cfg.get("profiles.auto_apply")
+                auto_apply = True if auto_apply is None else auto_apply
+            return profiles.learn_profiles(c, min_sample=min_sample,
+                                           auto_apply=auto_apply, actor="api")
+
+    @app.post("/admin/profiles/explore")
+    def profiles_explore(body: dict | None = None):
+        from . import profiles, runtime_config
+
+        body = body or {}
+        with conn() as c:
+            cfg = runtime_config.get_config(c)
+            budget = int(body.get("budget_tokens") or cfg.get("profiles.explore_budget")
+                         or 200000)
+            auto_apply = body.get("auto_apply")
+            if auto_apply is None:
+                auto_apply = cfg.get("profiles.auto_apply")
+                auto_apply = True if auto_apply is None else auto_apply
+            return profiles.explore(c, app.state.settings, budget_tokens=budget,
+                                    auto_apply=auto_apply, actor="api")
 
     @app.post("/documents/{doc_id}/refine")
     async def doc_refine(doc_id: str, methods: str = "standard,fine,verify", min_votes: int = 2):

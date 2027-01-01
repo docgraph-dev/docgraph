@@ -476,5 +476,24 @@
   the run's model unless a distinct judge model is configured; embedder resolved
   per batch/request with a process cache. CLI models/models-discover/config/
   config-set; REST /models + /admin/models* + /admin/config.
+- **Adaptive run profiles — self-learning defaults per type of run.** Profiles keyed
+  by `doc_type × format` (fallbacks `(type,'*') → ('*','*')`) bundle the run levers:
+  tier policy (force-LLM vs cascade), extraction model, chunk size, verify sample,
+  cascade threshold. Learned from measured outcomes on every ingest (verified/gate
+  rate, tokens/doc, seconds/doc — now recorded per doc with the levers used, plus
+  `pro_documents.format`), ranked by Wilson lower bound with a minimum-sample gate
+  (default 8). Applied autonomously only on a confident accuracy gain or a ≥15% cost
+  cut with no accuracy regression; degraded profiles auto-roll-back to the superseded
+  one (Wilson upper bound vs recorded baseline, n≥10); admins can pin a profile to
+  freeze it. Budget-capped exploration trials re-extract samples with a mutated
+  challenger (dry run — no facts written), promote only confident wins, and track
+  daily token spend in `pro_profile_trials` (default cap 200k/day). Wired into the
+  pipeline per document and into `improve-cycle`/`auto-improve`; live admin controls
+  (`profiles.auto_apply`, `profiles.min_sample`, `profiles.explore_enabled`,
+  `profiles.explore_budget`). CLI profiles/profiles-learn/profiles-explore/profile-pin/
+  profile-trials; REST /profiles, /profiles/trials, /admin/profiles/{learn,explore,
+  {id}/pin} (reads all roles, writes admin); dashboard Accuracy & Learning panel with
+  pin/unpin, Learn profiles, Run trials and the trial-verdict history. Every change
+  audited; fact rows never mutated.
 - Tests: 9 pure unit + Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.

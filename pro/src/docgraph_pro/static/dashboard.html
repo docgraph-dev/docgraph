@@ -569,6 +569,29 @@
     <div id="ml-routing" style="padding:8px 14px"></div>
   </div>
 
+  <div class="tablewrap page" data-page="accuracy" style="margin-top:16px">
+    <div class="controls">
+      <span class="stage" style="font-weight:600">Adaptive run profiles — self-learning defaults per document type × format</span>
+      <span class="pager">
+        <button id="profiles-learn" class="act run" data-perm="admin">Learn profiles</button>
+        <button id="profiles-explore" class="act run" data-perm="admin">Run trials</button>
+      </span>
+    </div>
+    <table>
+      <thead><tr><th>Type × format</th><th>Tier policy</th><th>Model</th><th>Chunk</th>
+        <th>Verified</th><th>Tokens/doc</th><th>s/doc</th><th>n</th><th>Status</th><th>Action</th></tr></thead>
+      <tbody id="profile-rows"></tbody>
+    </table>
+    <div class="empty" id="profile-empty">No profiles learned yet — ingest documents, then Learn profiles.</div>
+    <table style="margin-top:8px">
+      <caption>Exploration trials — budget-capped champion/challenger (dry re-extraction, no facts written)</caption>
+      <thead><tr><th>Type × format</th><th>Challenger acc</th><th>Incumbent acc</th>
+        <th>Docs</th><th>Tokens</th><th>Verdict</th><th>When</th></tr></thead>
+      <tbody id="trial-rows"></tbody>
+    </table>
+    <div class="empty" id="trial-empty">No trials yet — Run trials to explore better configs.</div>
+  </div>
+
   <div class="tablewrap page" data-page="review" style="margin-top:16px">
     <div class="controls">
       <span class="stage" style="font-weight:600">Active-learning review queue</span>
@@ -769,6 +792,16 @@
             <label><input type="checkbox" id="cfg-verify-consensus"> consensus re-judge</label>
           </div>
         </div>
+      </div>
+      <div class="checks" style="margin-top:10px">
+        <label><input type="checkbox" id="cfg-profiles-auto"> run profiles: auto-apply confident improvements</label>
+        <label><input type="checkbox" id="cfg-profiles-explore"> run profiles: budget-capped exploration trials</label>
+      </div>
+      <div class="up-grid" style="margin-top:8px">
+        <div class="field"><label for="cfg-profiles-min-sample">Profile min sample (2–1000 docs)</label>
+          <input type="number" id="cfg-profiles-min-sample" min="2" max="1000" placeholder="default 8"></div>
+        <div class="field"><label for="cfg-profiles-budget">Exploration budget (tokens/day)</label>
+          <input type="number" id="cfg-profiles-budget" min="0" max="10000000" placeholder="default 200000"></div>
       </div>
       <button class="btn-primary" id="cfg-save" style="margin-top:12px">Save configuration</button>
       <div class="up-result" id="cfg-result" hidden></div>
@@ -2193,15 +2226,18 @@ function renderReviewQueue(rows) {
 async function pollImprove() {
   try {
     const rqStrategy = ($("rq-strategy") && $("rq-strategy").value) || "confidence";
-    const [ch, dr, ev, ro, rq] = await Promise.all([
+    const [ch, dr, ev, ro, rq, pf, pt, md] = await Promise.all([
       fetch("/champion"), fetch("/drift?audit=false"), fetch("/evaluations"),
       fetch("/routing"), fetch("/review-queue?limit=25&strategy=" + rqStrategy),
+      fetch("/profiles"), fetch("/profiles/trials?limit=25"), fetch("/models"),
     ]);
     if (ch.ok) renderChampion(await ch.json());
     if (dr.ok) renderDrift(await dr.json());
     if (ev.ok) renderEvaluations(await ev.json());
     if (ro.ok) renderRouting(await ro.json());
     if (rq.ok) renderReviewQueue(await rq.json());
+    if (pf.ok) renderProfiles(await pf.json(), md.ok ? await md.json() : []);
+    if (pt.ok) renderTrials(await pt.json());
   } catch (_) { /* best-effort */ }
 }
 
@@ -2211,6 +2247,76 @@ $("routing-learn").addEventListener("click", async () => {
   try { await fetch("/routing/learn", { method: "POST" }); await pollImprove(); }
   catch (_) { /* best-effort */ }
   b.disabled = false; b.textContent = "Learn routing";
+});
+
+// ---- adaptive run profiles ----
+function renderProfiles(rows, models) {
+  const labels = {};
+  for (const m of models) labels[m.id] = m.label;
+  const tb = $("profile-rows");
+  tb.innerHTML = "";
+  $("profile-empty").hidden = rows.length > 0;
+  for (const p of rows) {
+    const s = p.settings || {}, m = p.metrics || {};
+    const tr = document.createElement("tr");
+    tr.innerHTML =
+      "<td><div class='doc'>" + esc(p.doc_type) + " × " + esc(p.format) + "</div></td>" +
+      "<td><span class='badge " + (s.tier_policy === "llm" ? "running" : "done") + "'>" +
+        esc(s.tier_policy || "auto") + "</span></td>" +
+      "<td class='time'>" + (s.model != null ? esc(labels[s.model] || ("#" + s.model)) : "default") + "</td>" +
+      "<td class='time'>" + (s.chunk_size || "default") + "</td>" +
+      "<td class='time'>" + (m.verified_rate != null ? Math.round(m.verified_rate * 100) + "%" : "—") + "</td>" +
+      "<td class='facts'>" + fmtN(m.tokens_per_doc || 0) + "</td>" +
+      "<td class='time'>" + (m.seconds_per_doc != null ? Number(m.seconds_per_doc).toFixed(1) : "—") + "</td>" +
+      "<td class='facts'>" + (m.n || 0) + "</td>" +
+      "<td>" + (p.pinned ? "<span class='badge done'>pinned</span>" : "<span class='badge'>active</span>") + "</td>" +
+      "<td><button class='act' data-perm='admin' data-ppin='" + p.id + "' data-pinned='" +
+        (p.pinned ? "0" : "1") + "'>" + (p.pinned ? "unpin" : "pin") + "</button></td>";
+    tb.appendChild(tr);
+  }
+  tb.querySelectorAll("[data-ppin]").forEach((b) => b.addEventListener("click", async () => {
+    b.disabled = true;
+    try {
+      await fetch("/admin/profiles/" + b.dataset.ppin + "/pin", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pinned: b.dataset.pinned === "1" }) });
+      pollImprove();
+    } catch (_) { b.disabled = false; }
+  }));
+}
+
+function renderTrials(rows) {
+  const tb = $("trial-rows");
+  tb.innerHTML = "";
+  $("trial-empty").hidden = rows.length > 0;
+  for (const t of rows) {
+    const cls = t.verdict === "promoted" ? "done" : t.verdict === "rejected" ? "failed" : "running";
+    const tr = document.createElement("tr");
+    tr.innerHTML =
+      "<td><div class='doc'>" + esc(t.doc_type) + " × " + esc(t.format) + "</div></td>" +
+      "<td class='time'>" + (t.challenger_acc != null ? Math.round(t.challenger_acc * 100) + "%" : "—") + "</td>" +
+      "<td class='time'>" + (t.incumbent_acc != null ? Math.round(t.incumbent_acc * 100) + "%" : "—") + "</td>" +
+      "<td class='facts'>" + t.sample_docs + "</td>" +
+      "<td class='facts'>" + fmtN(t.tokens_spent) + "</td>" +
+      "<td><span class='badge " + cls + "'>" + esc(t.verdict) + "</span></td>" +
+      "<td class='time'>" + esc((t.created_at || "").replace("T", " ").slice(0, 16)) + "</td>";
+    tb.appendChild(tr);
+  }
+}
+
+$("profiles-learn").addEventListener("click", async () => {
+  const b = $("profiles-learn");
+  b.disabled = true; b.textContent = "learning…";
+  try { await fetch("/admin/profiles/learn", { method: "POST" }); await pollImprove(); }
+  catch (_) { /* best-effort */ }
+  b.disabled = false; b.textContent = "Learn profiles";
+});
+$("profiles-explore").addEventListener("click", async () => {
+  const b = $("profiles-explore");
+  b.disabled = true; b.textContent = "trialing…";
+  try { await fetch("/admin/profiles/explore", { method: "POST" }); await pollImprove(); }
+  catch (_) { /* best-effort */ }
+  b.disabled = false; b.textContent = "Run trials";
 });
 
 // ---- interactive knowledge graph (self-contained force layout) ----
@@ -2967,10 +3073,14 @@ async function pollAdminConfig() {
     setNum("cfg-big-threshold", "pipeline.big_threshold");
     setNum("cfg-verify-sample", "verify.sample");
     setNum("cfg-verify-guard", "verify.guard");
+    setNum("cfg-profiles-min-sample", "profiles.min_sample");
+    setNum("cfg-profiles-budget", "profiles.explore_budget");
     $("cfg-cascade").checked = cfg["flags.cascade"] !== false;
     $("cfg-ml").checked = cfg["flags.ml"] !== false;
     $("cfg-verify-enabled").checked = cfg["verify.enabled"] !== false;
     $("cfg-verify-consensus").checked = cfg["verify.consensus"] !== false;
+    $("cfg-profiles-auto").checked = cfg["profiles.auto_apply"] !== false;
+    $("cfg-profiles-explore").checked = cfg["profiles.explore_enabled"] === true;
   } catch (_) { /* best-effort */ }
 }
 
@@ -3017,6 +3127,10 @@ $("cfg-save").addEventListener("click", async () => {
     "verify.enabled": $("cfg-verify-enabled").checked,
     "verify.consensus": $("cfg-verify-consensus").checked,
     "flags.cascade": $("cfg-cascade").checked, "flags.ml": $("cfg-ml").checked,
+    "profiles.auto_apply": $("cfg-profiles-auto").checked,
+    "profiles.explore_enabled": $("cfg-profiles-explore").checked,
+    "profiles.min_sample": num("cfg-profiles-min-sample"),
+    "profiles.explore_budget": num("cfg-profiles-budget"),
   };
   try {
     const r = await fetch("/admin/config", {

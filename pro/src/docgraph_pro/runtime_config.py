@@ -26,6 +26,8 @@ CONFIG_KEYS = {
     "verify.enabled": "bool", "verify.sample": "int",
     "verify.guard": "float", "verify.consensus": "bool",
     "flags.cascade": "bool", "flags.ml": "bool",
+    "profiles.auto_apply": "bool", "profiles.min_sample": "int",
+    "profiles.explore_enabled": "bool", "profiles.explore_budget": "int",
 }
 
 _CACHE = {"cfg": None, "at": 0.0}
@@ -184,6 +186,10 @@ def _validate(key: str, value):
             raise SystemExit("batch must be 1..128")
         if key == "verify.sample" and not 1 <= v <= 64:
             raise SystemExit("verify sample must be 1..64")
+        if key == "profiles.min_sample" and not 2 <= v <= 1000:
+            raise SystemExit("profiles min sample must be 2..1000")
+        if key == "profiles.explore_budget" and not 0 <= v <= 10_000_000:
+            raise SystemExit("explore budget must be 0..10000000 tokens/day")
         return v
     if kind == "float":
         v = float(value)

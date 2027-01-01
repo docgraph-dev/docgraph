@@ -18,14 +18,14 @@ import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
 
 from docgraph import extract
 from docgraph.models import ChunkExtraction, DocMeta
 
-from . import cascade, chunking, confidence, cost, db, evidence, resolve, tiered
+from . import cascade, chunking, confidence, cost, db, evidence, profiles, resolve, tiered
 from .config import Settings
 from .embeddings import Embedder, embed_cached, get_embedder, text_sha
 from .events import EventEmitter
@@ -500,8 +500,16 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
         tier_info: dict[str, dict] = {}
         llm_docs = []
         md_by_doc = {d: md for _, md, _, d in live}
+        # adaptive run profiles: learned defaults per (doc_type, format) shape
+        # tier policy, chunk size and model; env/global defaults when unlearned
+        prof_by_doc: dict[str, dict] = {
+            d: profiles.resolve(conn, metas[d].doc_type, profiles.file_format(p)) or {}
+            for p, _, _, d in live
+        }
         for p, md, sha, d in live:
-            if settings.cascade:
+            prof = prof_by_doc[d]
+            force_llm = prof.get("tier_policy") == "llm"
+            if settings.cascade and not force_llm:
                 if skip_cheap(metas[d].doc_type):
                     tier_info[d] = {"extraction_tier": "llm", "tier1_score": None,
                                     "escalated": True,
@@ -510,7 +518,9 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
                          reason="routing: cheap tiers historically insufficient")
                 else:
                     ml_skip = skip_ml_for(metas[d].doc_type)
-                    ct = cascade.cheap_tiers(md, metas[d].doc_type, settings, ontology,
+                    doc_settings = (replace(settings, cascade_threshold=prof["cascade_threshold"])
+                                    if prof.get("cascade_threshold") is not None else settings)
+                    ct = cascade.cheap_tiers(md, metas[d].doc_type, doc_settings, ontology,
                                              skip_ml=ml_skip)
                     if ct:
                         results[d] = [ct.extraction]
@@ -525,7 +535,7 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
                     tier_info[d] = {"extraction_tier": "llm", "tier1_score": None,
                                     "escalated": True, "reprocess_reason": reason}
                     emit("escalated", d, str(p), reason=reason)
-            elif settings.tiered:
+            elif settings.tiered and not force_llm:
                 t1 = tiered.extract_tier1(md, settings.tier_threshold)
                 if t1.accepted:
                     results[d] = [t1.extraction]
@@ -540,13 +550,30 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
                 emit("escalated", d, str(p), tier1_score=t1.score, reason=t1.reason)
             else:
                 tier_info[d] = {"extraction_tier": "llm", "tier1_score": None,
-                                "escalated": False, "reprocess_reason": None}
+                                "escalated": False,
+                                "reprocess_reason": "profile: llm policy" if force_llm else None}
             llm_docs.append((p, md, sha, d))
         tasks = [
             (d, ch)
             for _, md, _, d in llm_docs
-            for ch in chunking.chunks(md)
+            for ch in chunking.chunks(md, size=prof_by_doc[d].get("chunk_size") or 12000)
         ]
+        # per-doc extraction model from the learned profile (registry id);
+        # falls back to the run's llm so injected/test llms stay coherent
+        from . import runtime_config
+
+        default_model = runtime_config.resolve_llm(conn, settings, "extraction")[2]
+        llm_by_doc: dict = {}
+        model_by_doc: dict[str, str] = {}
+        for _, _, _, d in llm_docs:
+            pm = prof_by_doc[d].get("model")
+            if pm:
+                cfg = runtime_config.resolve_llm(conn, settings, "extraction", override=pm)
+                llm_by_doc[d] = _make_llm(settings, llm_config=cfg)
+                model_by_doc[d] = cfg[2]
+            else:
+                llm_by_doc[d] = llm
+                model_by_doc[d] = default_model
         # bounded reference knowledge for vocabulary-bound documents
         ref_ctx: dict[str, str | None] = {}
         for _, md, _, d in llm_docs:
@@ -561,7 +588,7 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
         note("extract", 0, len(tasks))
         extract_t0 = time.perf_counter()
         chunk_futs = [
-            pool.submit(cost.bound(_extract_chunk, d, "extract"), llm, ch,
+            pool.submit(cost.bound(_extract_chunk, d, "extract"), llm_by_doc[d], ch,
                         metas[d].doc_type, ontology,
                         learned, examples_for(metas[d].doc_type),
                         negatives_for(metas[d].doc_type), ref_ctx.get(d)) for d, ch in tasks
@@ -619,7 +646,9 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
                 if esc:
                     big_meta[d] = rate
             big_tasks = [
-                (d, ch) for d in big_meta for ch in chunking.chunks(md_by_doc[d])
+                (d, ch) for d in big_meta
+                for ch in chunking.chunks(md_by_doc[d],
+                                          size=prof_by_doc[d].get("chunk_size") or 12000)
             ]
             if big_tasks:
                 note("big_extract", 0, len(big_tasks))
@@ -674,6 +703,8 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
                 escalated=ti.get("escalated", False),
                 reprocess_reason=ti.get("reprocess_reason"),
                 vocab_id=vvid,
+                chunk_size=prof_by_doc.get(doc_id, {}).get("chunk_size") or 12000,
+                model=model_by_doc.get(doc_id),
             )
             secs = round(time.perf_counter() - t0, 3)
             db.record_stage_time(conn, doc_id, run_id, "write", secs)
@@ -711,10 +742,12 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
         targets = [r for r in reports if r.status == "ingested" and r.facts]
 
         def verify_one(r):
+            vs = prof_by_doc.get(r.doc_id, {}).get("verify_sample")
+            vsettings = replace(settings, verify_sample=vs) if vs else settings
             with db.connection(settings) as vc:
                 with cost.attribute(r.doc_id, "verify"):
                     res = selfcorrect.verify_and_detect(
-                        vc, r.doc_id, judge_llm, ontology, settings, run_id)
+                        vc, r.doc_id, judge_llm, ontology, vsettings, run_id)
                 if res["verified_rate"] is not None:
                     db.record_doc_metrics(
                         vc, r.doc_id, "verify", 0, 0, [], [], r.facts, ["judge"],
@@ -805,18 +838,19 @@ def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emi
 
     conn.execute(
         "INSERT INTO pro_documents(id, sha256, path, title, doc_type, meta, "
-        "source_uri, version, source_modified, vocab_name, vocab_mode, vocab_version) "
-        "VALUES (%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s,%s) "
+        "source_uri, version, source_modified, vocab_name, vocab_mode, vocab_version, format) "
+        "VALUES (%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s,%s,%s) "
         "ON CONFLICT (id) DO UPDATE SET sha256=EXCLUDED.sha256, path=EXCLUDED.path, "
         "title=EXCLUDED.title, doc_type=EXCLUDED.doc_type, meta=EXCLUDED.meta, "
         "source_uri=COALESCE(EXCLUDED.source_uri, pro_documents.source_uri), "
         "source_modified=COALESCE(EXCLUDED.source_modified, pro_documents.source_modified), "
         "vocab_name=COALESCE(EXCLUDED.vocab_name, pro_documents.vocab_name), "
         "vocab_mode=COALESCE(EXCLUDED.vocab_mode, pro_documents.vocab_mode), "
-        "vocab_version=COALESCE(EXCLUDED.vocab_version, pro_documents.vocab_version)",
+        "vocab_version=COALESCE(EXCLUDED.vocab_version, pro_documents.vocab_version), "
+        "format=EXCLUDED.format",
         (doc_id, sha, str(path), meta.title, meta.doc_type,
          json.dumps(meta.model_dump(mode="json")), source_uri, version, source_modified,
-         vocab_name, vocab_mode, vocab_id),
+         vocab_name, vocab_mode, vocab_id, profiles.file_format(path)),
     )
     if prev_latest:
         conn.execute(
