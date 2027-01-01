@@ -1648,7 +1648,8 @@ def config_set(ctx: typer.Context, key: str, value: str):
     """Set a configuration value (applies live, no restart). Use 'null' to
     revert to the env default. Keys: model.extraction|judge|big|embedding,
     pipeline.concurrency|batch|cascade_threshold|big_threshold,
-    verify.enabled|sample|guard|consensus, flags.cascade|ml."""
+    verify.enabled|sample|guard|consensus, flags.cascade|ml,
+    profiles.auto_apply|min_sample|explore_enabled|explore_budget."""
     from . import db, runtime_config
 
     val = None if value.lower() in ("null", "none", "") else value
