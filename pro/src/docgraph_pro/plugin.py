@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Core plugin entry point: mounts the Pro CLI as `docgraph pro`.
 
 Core never hard-imports this package; it discovers it through the

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Queue worker: claims batches via SKIP LOCKED and runs the shared parallel
 pipeline. Scale horizontally by running more workers (processes or containers);
 every worker emits dashboard events under the job id, so one enqueue batch is

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Version lineage + temporal auto-supersession + near-real-time SharePoint.
 
 Integration tests use the isolated test store (DOCGRAPH_PRO_TEST_DSN ->

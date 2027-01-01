@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Convert the append-only operational tables to monthly range partitions.
 
 Provisioning-time operation: stop workers + dashboard first (the name swap

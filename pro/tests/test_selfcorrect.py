@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Phase 1 self-correction: verification stage, contradiction detection, feedback."""
 
 from dataclasses import replace

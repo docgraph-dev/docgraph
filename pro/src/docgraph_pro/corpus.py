@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Fetch real open-access medical research papers from Europe PMC into markdown.
 
 Reproducible benchmark corpus: JATS full-text XML -> markdown, mixed

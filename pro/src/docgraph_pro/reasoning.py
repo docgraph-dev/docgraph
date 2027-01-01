@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Rule-based reasoning over the visible fact graph.
 
 - infer_relations: materialize derived edges (transitive closure, symmetry,

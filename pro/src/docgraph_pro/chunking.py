@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Structure-aware chunking: headings, paragraphs and whole tables.
 
 Fixed-size character splits cut relations' evidence in half (the gate then

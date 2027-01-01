@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Cascade extraction: deterministic -> ML -> small LLM -> big LLM (gated)."""
 
 import importlib.util

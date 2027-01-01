@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """DocGraph Pro CLI. Also mounted as `docgraph pro` via the core plugin entry point.
 
 Heavy imports live inside commands so `docgraph --help` stays instant.

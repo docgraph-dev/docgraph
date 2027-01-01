@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Per-document token cost attribution: accumulator semantics + pipeline wiring.
 
 Pure tests run anywhere; integration tests need the isolated test store

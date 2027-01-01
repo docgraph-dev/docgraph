@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Postgres + pgvector store on pg8000 (pure Python — no native libpq required,
 so it runs under strict Application Control policies and on any platform).
 

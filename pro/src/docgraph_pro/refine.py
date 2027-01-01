@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Accuracy refinement: re-process a document with several methods and vote.
 
 Methods (no model change):

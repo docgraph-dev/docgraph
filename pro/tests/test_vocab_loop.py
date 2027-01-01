@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Stage B — self-correcting vocabulary loop: OOV signals, proposal mining,
 approval -> new version, append-only relink, budgeted re-ingest orchestration.
 

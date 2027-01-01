@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """RBAC: bootstrap admin, login/sessions, role enforcement, user management,
 weekly reports. Integration tests use the isolated test store."""
 

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Table lifecycle for corpus-scale operation.
 
 The append-only operational tables (events, token usage, stage times, audit)

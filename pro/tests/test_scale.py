@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Scale-safety: scoped detection, bounded analytics, pagination, bulk enqueue,
 indexed claiming, throttled/incremental rollups.
 

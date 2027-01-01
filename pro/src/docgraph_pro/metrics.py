@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Extraction accuracy metrics: precision / recall / F1 over relation triples.
 
 Matching is on the normalized (subject, predicate, object) triple — predicate

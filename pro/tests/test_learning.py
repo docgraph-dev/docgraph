@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Phase 2 self-learning: learned aliases, few-shot bank, fine-tuning export."""
 
 import json

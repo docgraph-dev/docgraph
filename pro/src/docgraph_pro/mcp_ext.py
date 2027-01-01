@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Extended MCP server: hybrid search, governance and analytics tools for agents.
 
 Run: docgraph pro serve-mcp   (stdio)

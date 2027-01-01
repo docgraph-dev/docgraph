@@ -3,7 +3,8 @@ name = "docgraph-pro"
 version = "0.1.0"
 description = "DocGraph Pro: hybrid search, entity resolution, append-only governance and graph analytics on Postgres + pgvector, built for speed."
 readme = "README.md"
-license = "Apache-2.0"
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE", "COMMERCIAL.md"]
 requires-python = ">=3.11"
 dependencies = [
     "docgraph-kg>=0.1.1",

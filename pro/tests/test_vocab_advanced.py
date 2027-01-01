@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Stage C — advanced linking: embedding disambiguation with abstention,
 reference-context injection, ontology-grounded judge, link auditing.
 

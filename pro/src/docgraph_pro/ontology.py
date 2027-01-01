@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Ontology-constrained extraction: predicate/entity-type vocabulary in the
 JSON schema (guided decoding enforces it), plus predicate normalization so
 'entitled to' and 'entitled_to' link supersession chains consistently.

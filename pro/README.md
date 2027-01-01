@@ -777,4 +777,19 @@ The `docgraph_test` database exists on the compose Postgres; create it once with
 `CREATE DATABASE docgraph_test` if needed. Core `tests/` are SQLite-based and safe
 without the variable.
 
-Apache-2.0 · https://docgraph.co.uk
+## License
+
+DocGraph Pro is **dual-licensed**:
+
+- **AGPL-3.0-or-later** (`LICENSE`) — free to use, modify, and distribute under
+  the Affero GPL, including its network clause: running a modified version as a
+  network service requires offering its source to that service's users.
+- **Commercial license** (`COMMERCIAL.md`, draft framework) — for embedding Pro
+  in proprietary products/services or offering it as a managed service without
+  AGPL obligations. Contact: licensing@docgraph.co.uk.
+
+The core package (`docgraph-kg`) remains **Apache-2.0**. Versions of Pro released
+before the license change remain available under Apache-2.0; the change applies
+to releases from this commit forward.
+
+AGPL-3.0-or-later OR commercial · https://docgraph.co.uk

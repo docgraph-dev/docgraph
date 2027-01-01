@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Stage A — vocabulary production governance: validation gates, staged
 lifecycle with hybrid activation, rollback, impact analysis, canary binding.
 

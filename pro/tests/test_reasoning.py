@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Reasoning (link prediction + validation), graph cache, graph-aware retrieval,
 semantic resolution, and evidence provenance."""
 

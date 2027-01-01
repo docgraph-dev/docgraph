@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Numeric quality: bare values are data, not graph entities.
 
 Table-tier guards (placeholder cells, numeric row labels), the bare-number

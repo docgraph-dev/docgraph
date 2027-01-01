@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Append-only governance.
 
 - correct_fact inserts a NEW fact row linked by supersedes; the old row is

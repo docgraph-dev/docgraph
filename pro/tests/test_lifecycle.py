@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Partition conversion, retention pruning, queue archival — exercised on
 scratch tables so the shared test store's real tables stay plain."""
 

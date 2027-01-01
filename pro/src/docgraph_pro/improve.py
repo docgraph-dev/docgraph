@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Phase 3 self-improvement: measure -> compare -> promote -> route -> monitor.
 
 - evaluation history: every `pro evaluate` run is recorded with metrics, latency

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Role-based access control: users, sessions, permissions.
 
 Roles: admin (everything incl. user management), ontologist (knowledge

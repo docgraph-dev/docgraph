@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """SharePoint connector: sync documents from SharePoint Online (Microsoft Graph)
 or SharePoint On-Premises (REST) into the ingestion queue.
 

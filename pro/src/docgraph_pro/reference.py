@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Reference graphs: a SEPARATE layer for imported knowledge graphs.
 
 Imported triples live in pro_reference_triples under a versioned graph

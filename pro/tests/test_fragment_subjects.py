@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Fragment subjects/objects: pronouns and truncated clauses are not entities.
 
 Uppercase acronyms (WHO, HER, AS) must survive the stopword guard.

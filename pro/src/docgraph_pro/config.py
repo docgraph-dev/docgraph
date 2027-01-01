@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Environment-driven settings. Every knob has a sane default; nothing is required."""
 
 import os

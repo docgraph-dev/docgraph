@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Hardened evidence gate: no anchor, no fact — and the anchor must be strong.
 
 A relation survives only when its evidence is a verbatim (dehyphenation-tolerant)

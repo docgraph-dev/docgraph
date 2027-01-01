@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Annotated gold corpus for accuracy evaluation.
 
 The same content is rendered into DOCX / PPTX / XLSX / PDF (and markdown), with

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Controlled vocabularies + reference graphs: loaders, versioning, linking,
 closed mode, ontology merge, and the separate reference layer.
 

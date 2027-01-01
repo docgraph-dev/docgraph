@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """SharePoint connector: source registry, sync via fake clients, Graph delta
 parsing (relpaths + folder scoping), unchanged-file skip, REST/API surface."""
 

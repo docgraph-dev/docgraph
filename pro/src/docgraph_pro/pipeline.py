@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Parallel, incremental, cached ingestion.
 
 Speed design:

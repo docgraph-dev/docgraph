@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Phase 2 self-learning: turn the correction feedback store into better extraction.
 
 - learn_aliases: mine repeated predicate corrections from pro_feedback and

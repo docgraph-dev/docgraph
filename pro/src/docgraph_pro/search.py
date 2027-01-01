@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Hybrid retrieval: Postgres full-text (BM25-style ts_rank_cd) + pgvector ANN,
 fused with Reciprocal Rank Fusion. Temporal visibility applies to both legs."""
 

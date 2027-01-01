@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tiered extraction: cheap deterministic patterns first, LLM only if needed.
 
 Tier 1 is a regex pattern library over sentences. Every candidate carries its

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Embeddings: OpenAI-compatible endpoint first, local ONNX (fastembed) fallback.
 
 Speed rules:

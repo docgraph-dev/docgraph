@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Daily metrics rollups for the Reports dashboard.
 
 pro_daily_metrics holds one row per day, recomputed from the raw operational

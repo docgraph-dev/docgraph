@@ -61,4 +61,11 @@ Core is early (v0.x): substring retrieval, heuristic supersession, mutating vali
 Pro is the production path — append-only governance, hybrid retrieval, and the full
 feature set above.
 
-Apache-2.0 · https://docgraph.co.uk
+## License
+
+- **Core (`docgraph-kg`)**: Apache-2.0.
+- **Pro (`docgraph-pro`)**: dual-licensed — **AGPL-3.0-or-later** for community
+  use, or a **commercial license** for proprietary/managed-service embedding
+  without AGPL obligations (see [pro/COMMERCIAL.md](pro/COMMERCIAL.md)).
+
+Core: Apache-2.0 · Pro: AGPL-3.0-or-later OR commercial · https://docgraph.co.uk

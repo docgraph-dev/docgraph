@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Phase 3 self-improvement: eval history, champion/challenger promotion gate,
 cost-aware routing, drift monitoring, active-learning review queue."""
 

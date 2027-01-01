@@ -446,5 +446,13 @@
   (volume, cost by step, quality, top-cost docs) — Reports page daily/weekly
   toggle, `GET /reports/weekly` + CSV/JSON export. Open dev mode (no users, no
   env password) unchanged.
+- **License change: Pro is now dual-licensed AGPL-3.0-or-later OR commercial.**
+  Community use under the Affero GPL (network clause included); proprietary
+  embedding / managed-service use without AGPL obligations requires a commercial
+  license (COMMERCIAL.md draft framework, pending legal review). Core
+  (`docgraph-kg`) remains Apache-2.0. Canonical AGPL-3.0 text in pro/LICENSE,
+  SPDX headers on all Pro sources, pyproject license metadata, README license
+  sections. Applies to releases from this commit forward; earlier Apache-2.0
+  releases remain Apache-2.0.
 - Tests: 9 pure unit + Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.

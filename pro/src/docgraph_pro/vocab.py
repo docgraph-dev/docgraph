@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Controlled vocabularies: load, version, link.
 
 Loaders: CSV/TSV term sheets (term,aliases,type,broader,definition), SKOS/RDF

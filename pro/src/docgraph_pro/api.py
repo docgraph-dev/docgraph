@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """REST API over the Pro store. Run: docgraph pro serve-api.
 
 Includes the live team dashboard (/dashboard) backed by the pro_events log:

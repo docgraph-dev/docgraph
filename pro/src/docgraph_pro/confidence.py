@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Transparent heuristic confidence in [0, 1]. Evidence gate is mandatory upstream;
 this scores how well-supported a surviving relation is. No ML, fully auditable."""
 

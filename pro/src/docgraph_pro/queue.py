@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Durable Postgres work queue for horizontal-scale ingestion.
 
 - enqueue: fast scan (sha256 only, no parsing/LLM) -> idempotent queue rows + job

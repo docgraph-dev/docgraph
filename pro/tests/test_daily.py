@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Daily rollups, Reports API, export, and dashboard auth.
 
 Integration tests use the isolated test store (DOCGRAPH_PRO_TEST_DSN ->

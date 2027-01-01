@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Ingestion event log: the dashboard's source of truth.
 
 Events live in Postgres (pro_events), so ingestions from ANY process — CLI,

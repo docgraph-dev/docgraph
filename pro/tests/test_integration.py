@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Integration tests against Postgres + pgvector (skipped when unreachable).
 
 Run a local store with: docker compose -f pro/docker-compose.yml up -d

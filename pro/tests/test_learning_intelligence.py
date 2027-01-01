@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Autonomous + richer-signal learning and reliable reasoning: negatives,
 feature calibration, active-learning strategies, improve cycle, filtered inference."""
 

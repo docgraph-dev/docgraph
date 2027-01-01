@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """End-to-end ingestion of PDF / DOCX / PPTX / XLSX via docling.
 
 Skipped when docling (the [pdf] extra) or the fixture generators are absent.

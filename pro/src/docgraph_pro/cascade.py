@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Cascading extraction: deterministic -> ML (GLiNER) -> small LLM -> big LLM.
 
 Cheap tiers run first and handle most documents. A transparent quality score

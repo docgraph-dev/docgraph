@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Dashboard ops backend: stage latency, throughput, dead-letter retry, alias review."""
 
 import pytest

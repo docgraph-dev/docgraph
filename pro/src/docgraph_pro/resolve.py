@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Entity resolution: canonical names + alias table + trigram fuzzy matching.
 
 Safety rules:
