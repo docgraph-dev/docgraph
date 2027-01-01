@@ -8,8 +8,8 @@ referencing these terms. Have counsel review before first customer execution;
 list prices in Schedule A are the Licensor's suggested pricing and may be
 adjusted per Order Form.
 
-**Licensor**: DocGraph / Global Predictive — insert full legal entity name and
-company number before execution.
+**Licensor**: **Global Predictive Analytics Ltd**, trading as DocGraph
+(docgraph.co.uk). Company number: ________ (insert before execution).
 **Contact**: info@globalpredictive.com
 
 ---
@@ -260,7 +260,7 @@ adjust these per Order Form; they are the published starting point.
 
 ```
 Order Form No.: ____            Date: ____
-Licensor: [DocGraph legal entity, company no., address]
+Licensor: Global Predictive Analytics Ltd (company no. ________), address: ________
 Licensee: [legal entity, company no., address]
 
 Licensed Work: DocGraph Pro (docgraph-pro), versions released under the
