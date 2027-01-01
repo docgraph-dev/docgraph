@@ -36,6 +36,18 @@ def map_path(path: str, settings: Settings) -> str:
     return path
 
 
+def unmap_path(path: str, settings: Settings) -> str:
+    """Reverse of map_path: store paths in the original (host) namespace so
+    source identity stays stable no matter which filesystem view scanned them."""
+    for rule in settings.path_map.split(";"):
+        if "=" in rule:
+            src, dst = rule.split("=", 1)
+            p = path.replace("\\", "/")
+            if p.startswith(dst.replace("\\", "/")):
+                return src + p[len(dst):]
+    return path
+
+
 def enqueue(
     paths: list[str],
     settings: Settings,
@@ -68,7 +80,7 @@ def enqueue(
     from . import areas as areas_mod
     from . import sources as sources_mod
 
-    files = collect_paths(paths, recursive)
+    files = collect_paths(paths, recursive, settings)
     job_id = uuid.uuid4().hex[:12]
     events = EventEmitter(settings, job_id)
     inserted, dupes, known = 0, 0, 0
@@ -101,7 +113,7 @@ def enqueue(
             metas = []
             for p in files[i : i + 500]:
                 sha = hashlib.sha256(p.read_bytes()).hexdigest()
-                sp = str(p)
+                sp = unmap_path(str(p), settings)
                 uri = (source_uris or {}).get(sp) or sp.replace("\\", "/")
                 mod = (source_modified or {}).get(sp) or None
                 metas.append((sp, sha, f"doc:{sha[:12]}", complexity_of(p.stat().st_size),

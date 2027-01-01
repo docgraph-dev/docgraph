@@ -525,5 +525,8 @@
   defaults (tags, areas, policy, vocab, model). Tags + source_id flow queue → worker →
   documents. CLI source-add/-list/-sync/-usage/-rm; REST /sources, /sources/usage,
   /sources/{id}/sync, DELETE /sources/{id} (pipeline role), reads all roles.
+  Path-mapped scanning: enqueue/ingest scan the DOCGRAPH_PRO_PATH_MAP view (so a
+  source registered with host paths syncs from inside containers) while storing paths
+  and source_uri in the original namespace — stable identity across filesystem views.
 - Tests: 9 pure unit + Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.

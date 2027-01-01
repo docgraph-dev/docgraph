@@ -198,6 +198,20 @@ def test_sharepoint_auto_registration_preserves_registry(conn):
     assert db.sharepoint_sources(conn) == []             # connection removed too
 
 
+def test_enqueue_path_map_round_trip(conn, settings, tmp_path):
+    host = (tmp_path / "host" / "corpus").as_posix()
+    container = tmp_path / "container" / "corpus"
+    container.mkdir(parents=True)
+    (container / "a.md").write_text("Title: A\nBody.\n", encoding="utf-8")
+    s = replace(settings, path_map=f"{host}={container.as_posix()}")
+    r = queue.enqueue([host + "/a.md"], s)
+    assert r["enqueued"] == 1
+    path, uri = conn.execute("SELECT path, source_uri FROM pro_queue").fetchone()
+    assert path == host + "/a.md"                        # original namespace stored
+    assert uri == host + "/a.md"                         # stable source identity
+    assert queue.map_path(path, s) == container.as_posix() + "/a.md"
+
+
 def test_source_usage_history(conn):
     r = sources.register(conn, "s", budget_tokens=1000)
     _doc(conn, "d1", source_id=r["id"])

@@ -46,18 +46,21 @@ class IngestReport:
     errors: list[str] = field(default_factory=list)
 
 
-def collect_paths(paths: list[str], recursive: bool) -> list[Path]:
+def collect_paths(paths: list[str], recursive: bool, settings: Settings | None = None) -> list[Path]:
+    from .queue import map_path
+
     out: list[Path] = []
     for raw in paths:
-        p = Path(raw)
+        # scan the mapped (readable) view; callers store the original namespace
+        p = Path(map_path(raw, settings)) if settings is not None else Path(raw)
         if p.is_dir():
             if not recursive:
-                raise SystemExit(f"{p} is a directory; pass --recursive to ingest it.")
+                raise SystemExit(f"{raw} is a directory; pass --recursive to ingest it.")
             out.extend(sorted(q for q in p.rglob("*") if q.suffix.lower() in SUFFIXES))
         elif p.suffix.lower() in SUFFIXES:
             out.append(p)
         else:
-            raise SystemExit(f"Unsupported file type: {p}")
+            raise SystemExit(f"Unsupported file type: {raw}")
     return out
 
 
@@ -308,7 +311,7 @@ def ingest_paths(
     source_id: int | None = None,
     tags: list[str] | None = None,
 ) -> list[IngestReport]:
-    files = collect_paths(paths, recursive)
+    files = collect_paths(paths, recursive, settings)
     reports: list[IngestReport] = []
     started: dict[str, float] = {}
     run_t0 = time.perf_counter()
@@ -411,10 +414,14 @@ def ingest_paths(
         from . import vocab
 
         ontology = vocab.merge_ontology(conn, Ontology.load())
-        # stable source identity for direct ingests: the normalized file path,
-        # so editing a file and re-ingesting creates a linked version
-        source_info = {d: (str(p).replace("\\", "/"), None, vocab_name, vocab_mode,
-                           vocab_version, area_tags or None, doc_tags or None, source_id)
+        # stable source identity for direct ingests: the normalized file path in
+        # the ORIGINAL namespace (unmapped), so editing a file and re-ingesting
+        # creates a linked version regardless of which filesystem view scanned it
+        from .queue import unmap_path
+
+        source_info = {d: (unmap_path(str(p), settings).replace("\\", "/"), None,
+                           vocab_name, vocab_mode, vocab_version, area_tags or None,
+                           doc_tags or None, source_id)
                        for p, _, _, d in pending}
         reports.extend(
             _process_batch(conn, pending, settings, emb, llm, predicates, ontology,
