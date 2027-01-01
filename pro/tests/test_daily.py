@@ -180,19 +180,22 @@ def test_auth_flow(conn, settings, docs, embedder, fake_llm, monkeypatch):
         assert r.status_code in (302, 307) and r.headers["location"] == "/login"
         assert client.get("/metrics/daily").status_code == 401
         assert client.get("/health").status_code == 200
-        assert client.get("/session").json() == {"auth_enabled": True, "authenticated": False}
+        s = client.get("/session").json()
+        assert s["auth_enabled"] is True and s["authenticated"] is False
         assert client.get("/login").status_code == 200
-        # wrong password rejected
-        assert client.post("/login", json={"password": "nope"}).status_code == 401
-        # correct password sets the session cookie and unlocks the app
-        ok = client.post("/login", json={"password": "s3cret"})
+        # wrong password rejected (env password bootstrapped the admin account)
+        assert client.post("/login", json={"username": "admin", "password": "nope"}).status_code == 401
+        # correct credentials set the session cookie and unlock the app
+        ok = client.post("/login", json={"username": "admin", "password": "s3cret"})
         assert ok.status_code == 200 and api.SESSION_COOKIE in ok.cookies
-        assert client.get("/session").json()["authenticated"] is True
+        s = client.get("/session").json()
+        assert s["authenticated"] is True and s["username"] == "admin" and s["role"] == "admin"
         assert client.get("/dashboard").status_code == 200
         assert client.get("/metrics/daily?days=7").status_code == 200
         # form login redirects back to the dashboard
         client.cookies.clear()
-        form = client.post("/login", data={"password": "s3cret"}, follow_redirects=False)
+        form = client.post("/login", data={"username": "admin", "password": "s3cret"},
+                           follow_redirects=False)
         assert form.status_code == 303 and form.headers["location"] == "/dashboard"
         # logout clears the session
         client.post("/logout")
@@ -209,4 +212,5 @@ def test_auth_disabled_is_open(conn, settings, monkeypatch):
     with TestClient(app) as client:
         assert client.get("/dashboard").status_code == 200
         assert client.get("/metrics/daily?days=7").status_code == 200
-        assert client.get("/session").json() == {"auth_enabled": False, "authenticated": True}
+        assert client.get("/session").json() == {"auth_enabled": False, "authenticated": True,
+                                                 "username": None, "role": None}

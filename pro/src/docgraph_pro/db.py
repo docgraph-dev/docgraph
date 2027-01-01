@@ -375,6 +375,23 @@ CREATE TABLE IF NOT EXISTS pro_calibration_model (
     trained_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+CREATE TABLE IF NOT EXISTS pro_users (
+    id BIGSERIAL PRIMARY KEY,
+    username TEXT UNIQUE NOT NULL,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL,
+    disabled BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_login TIMESTAMPTZ
+);
+CREATE TABLE IF NOT EXISTS pro_sessions (
+    token TEXT PRIMARY KEY,
+    username TEXT NOT NULL REFERENCES pro_users(username),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON pro_sessions (username);
+
 CREATE TABLE IF NOT EXISTS pro_vocabularies (
     id BIGSERIAL PRIMARY KEY,
     name TEXT NOT NULL,
@@ -876,7 +893,8 @@ def truncate_all(conn: Connection) -> None:
         "pro_negative_examples, pro_calibration_model, "
         "pro_sharepoint_sources, pro_daily_metrics, pro_vocab_terms, pro_vocab_predicates, "
         "pro_vocabularies, pro_vocab_validations, pro_vocab_oov, pro_vocab_proposals, "
-        "pro_vocab_links, pro_reference_triples, pro_reference_graphs RESTART IDENTITY CASCADE"
+        "pro_vocab_links, pro_reference_triples, pro_reference_graphs, "
+        "pro_sessions, pro_users RESTART IDENTITY CASCADE"
     )
     conn.commit()
     from . import analytics, vocab  # lazy: analytics imports db

@@ -296,10 +296,33 @@ latency/day, the full daily table, top-cost documents, and a learning/graph cove
 card. 7/30/90-day selector, **CSV/JSON export** (`GET /metrics/daily/export`). The
 Overview page carries a last-7-days strip (docs/day, tokens/day, success rate, gate rate).
 
-**Dashboard login** — set `DOCGRAPH_PRO_DASHBOARD_PASSWORD` (compose passthrough; keep it
-in gitignored `pro/.env`) to gate the dashboard and API: branded login page, signed
-HttpOnly session cookie (7 days), `/login` `/logout` `/session`. Empty password = open
-(dev/test default). Workers and MCP are unaffected.
+**Access control (4 roles)** — set `DOCGRAPH_PRO_DASHBOARD_PASSWORD` (compose passthrough;
+keep it in gitignored `pro/.env`); on first start it bootstraps the **admin** account.
+Admin manages users in the dashboard's **Users & Roles** page or via CLI:
+
+    docgraph pro user-add alice <password> --role ontologist
+    docgraph pro user-list
+    docgraph pro user-role alice data_engineer
+    docgraph pro user-disable alice            # --enable to restore
+    docgraph pro user-password alice <new>
+
+| Role | Access |
+|---|---|
+| `admin` | everything, incl. user management, champion promotion, improve-cycle |
+| `ontologist` | knowledge decisions: fact review/correct, aliases, vocabulary governance + proposals, reference graphs, relink/re-ingest orchestration, inference |
+| `data_engineer` | pipeline runs: ingest/enqueue/upload, queue retries, SharePoint sources/sync, refine, routing-learn |
+| `management` | read-only: dashboards, graph, search, reports, cost, exports |
+
+All roles read; writes are enforced server-side (centralized permission rules in the
+SSE-safe ASGI middleware) and hidden in the UI per role. Passwords are PBKDF2-HMAC-SHA256;
+sessions are server-side revocable tokens (HttpOnly cookie, 7 days) — role changes,
+disable, and password resets take effect immediately. `/login` `/logout` `/session`.
+Empty password + no users = open dev mode. Workers and MCP are unaffected (host CLI =
+operational access).
+
+**Weekly reports** — the Reports page has a daily/weekly toggle; weekly aggregates
+ISO weeks (volume, cost by step, quality, top-cost documents) with CSV/JSON export
+(`GET /reports/weekly`, `/reports/weekly/export`). Management lands on Reports by default.
 
 ## Controlled vocabularies & reference graphs
 
@@ -708,7 +731,10 @@ FastAPI (`docgraph pro serve-api`), the same surface the dashboard uses.
 **SharePoint** — `GET/POST /sharepoint/sources` · `POST /sharepoint/sync` ·
 `POST /sharepoint/notifications` (Graph webhook receiver, clientState-gated)
 
-**Auth** — `GET/POST /login` · `POST /logout` · `GET /session`
+**Auth & admin** — `GET/POST /login` (username+password) · `POST /logout` · `GET /session` ·
+`GET/POST /admin/users` · `POST /admin/users/{username}/role|disable|password` (admin only)
+
+**Reports** — `GET /reports/weekly?weeks=` · `GET /reports/weekly/export?weeks=&format=csv|json`
 
 **Dashboard & live stream** — `GET /dashboard` · `GET /events` (SSE, `Last-Event-ID` replay)
 
@@ -728,6 +754,7 @@ FastAPI (`docgraph pro serve-api`), the same surface the dashboard uses.
 | Self-correction | `contradictions` · `feedback` |
 | Self-learning | `learn` · `export-training` |
 | Self-improvement | `evaluations` · `promote` · `champion` · `routing` · `drift` · `review-queue` · `improve-cycle` · `auto-improve` |
+| Users (RBAC) | `user-add` · `user-list` · `user-role` · `user-disable` · `user-password` |
 | Serve | `serve-api` · `serve-mcp` |
 
 ## Development

@@ -1494,6 +1494,64 @@ def graph_triples(ctx: typer.Context, name: str, q: str = typer.Argument(""),
         print(f"{t['subject']} —{t['predicate']}→ {t['object']}")
 
 
+@app.command(name="user-add")
+def user_add(ctx: typer.Context, username: str, password: str,
+             role: str = typer.Option("management", "--role",
+                                      help="admin | ontologist | data_engineer | management")):
+    """Create a dashboard user (host CLI = operational access)."""
+    from . import auth, db
+
+    with db.connection(_settings(ctx)) as conn:
+        r = auth.create_user(conn, username, password, role, actor="cli")
+    print(f"user {r['username']} created with role {r['role']}")
+
+
+@app.command(name="user-list")
+def user_list(ctx: typer.Context, as_json: bool = typer.Option(False, "--json")):
+    """List dashboard users and roles."""
+    from . import auth, db
+
+    with db.connection(_settings(ctx)) as conn:
+        rows = auth.list_users(conn)
+    if as_json:
+        print(jsonlib.dumps(rows, indent=2))
+        return
+    for u in rows:
+        state = "disabled" if u["disabled"] else "active"
+        print(f"{u['username']:20s} {u['role']:15s} {state}  last login: {u['last_login'] or 'never'}")
+
+
+@app.command(name="user-role")
+def user_role(ctx: typer.Context, username: str, role: str):
+    """Change a user's role (revokes their sessions so it takes effect now)."""
+    from . import auth, db
+
+    with db.connection(_settings(ctx)) as conn:
+        r = auth.set_role(conn, username, role, actor="cli")
+    print(f"{r['username']} -> {r['role']}")
+
+
+@app.command(name="user-disable")
+def user_disable(ctx: typer.Context, username: str,
+                 enable: bool = typer.Option(False, "--enable")):
+    """Disable (or re-enable) a user; sessions are revoked immediately."""
+    from . import auth, db
+
+    with db.connection(_settings(ctx)) as conn:
+        r = auth.set_disabled(conn, username, not enable, actor="cli")
+    print(f"{r['username']} {'enabled' if enable else 'disabled'}")
+
+
+@app.command(name="user-password")
+def user_password(ctx: typer.Context, username: str, password: str):
+    """Reset a user's password (revokes their sessions)."""
+    from . import auth, db
+
+    with db.connection(_settings(ctx)) as conn:
+        auth.reset_password(conn, username, password, actor="cli")
+    print(f"password reset for {username}")
+
+
 @app.command()
 def bench(
     ctx: typer.Context,

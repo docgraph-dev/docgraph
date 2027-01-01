@@ -106,6 +106,18 @@
   .conf { font-weight: 600; color: var(--ink2); }
   #close { border: 1px solid var(--line); background: var(--panel); border-radius: 6px;
            padding: 4px 10px; cursor: pointer; }
+  /* RBAC: hide write controls the current role may not use (server enforces too) */
+  body[data-role="management"] [data-perm] { display: none !important; }
+  body[data-role="ontologist"] [data-perm="pipeline"],
+  body[data-role="ontologist"] [data-perm="admin"] { display: none !important; }
+  body[data-role="data_engineer"] [data-perm="knowledge"],
+  body[data-role="data_engineer"] [data-perm="admin"] { display: none !important; }
+  .userchip { display: inline-flex; align-items: center; gap: 7px; font-size: 12px;
+              color: var(--ink2); background: var(--bg); border: 1px solid var(--line);
+              border-radius: 999px; padding: 3px 10px; }
+  .userchip b { color: var(--ink); }
+  .userchip button { border: none; background: none; color: var(--run); cursor: pointer;
+                     font: inherit; font-size: 11px; padding: 0; }
   .refine-btn { font-size: 11px; font-weight: 600; border: 1px solid var(--run);
                 color: var(--run); background: #eff6ff; border-radius: 6px;
                 padding: 3px 10px; cursor: pointer; margin-left: 8px; }
@@ -236,8 +248,10 @@
     <a class="nav" data-nav="vocab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 016.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 014 19.5v-15A2.5 2.5 0 016.5 2z"/><path d="M9 7h7M9 11h5"/></svg><span>Vocabularies &amp; Graphs</span></a>
     <div class="navlbl">Ingest</div>
     <a class="nav" data-nav="upload"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a2 2 0 002 2h12a2 2 0 002-2v-3"/></svg><span>Upload Documents</span></a>
+    <div class="navlbl" data-perm="admin">Admin</div>
+    <a class="nav" data-nav="admin" data-perm="admin"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75"/></svg><span>Users &amp; Roles</span></a>
   </nav>
-  <div class="sidefoot">Evidence-backed bitemporal knowledge graphs</div>
+  <div class="sidefoot"><span class="userchip" id="user-chip" hidden><b id="user-name"></b><span id="user-role"></span><button id="logout-btn">sign out</button></span><span id="sidefoot-note">Evidence-backed bitemporal knowledge graphs</span></div>
 </nav>
 <div id="content">
 <header>
@@ -392,7 +406,11 @@
 
   <div class="page" data-page="reports" style="margin-top:16px">
     <div class="tablewrap" style="padding:12px 14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-      <span class="stage" style="font-weight:600">Daily run summaries</span>
+      <span class="stage" style="font-weight:600" id="reports-title">Daily run summaries</span>
+      <select id="reports-mode" aria-label="aggregation">
+        <option value="daily" selected>daily</option>
+        <option value="weekly">weekly</option>
+      </select>
       <select id="reports-range" aria-label="time range">
         <option value="7">last 7 days</option>
         <option value="30" selected>last 30 days</option>
@@ -417,7 +435,7 @@
         <div class="perf-title">Tokens per day — by pipeline step</div>
         <div id="ch-tokens"></div><div class="legend" id="lg-tokens"></div>
       </div>
-      <div class="tablewrap perf-card">
+      <div class="tablewrap perf-card" id="card-tiers">
         <div class="perf-title">Extraction tier mix — share of documents</div>
         <div id="ch-tiers"></div><div class="legend" id="lg-tiers"></div>
       </div>
@@ -425,10 +443,20 @@
         <div class="perf-title">Quality trends — gate pass / judge verified / confidence</div>
         <div id="ch-quality"></div>
       </div>
-      <div class="tablewrap perf-card">
+      <div class="tablewrap perf-card" id="card-latency">
         <div class="perf-title">Stage p95 latency per day (seconds)</div>
         <div id="ch-latency"></div>
       </div>
+    </div>
+    <div class="tablewrap" id="weekly-table" style="margin-top:16px" hidden>
+      <table>
+        <caption>Weekly summary — management report (ISO weeks, exportable)</caption>
+        <thead><tr>
+          <th>Week</th><th>Docs</th><th>Failed</th><th>Skipped</th><th>Facts</th>
+          <th>Tokens</th><th>Calls</th><th>Gate</th><th>Verified</th>
+        </tr></thead>
+        <tbody id="weekly-rows"></tbody>
+      </table>
     </div>
     <div class="tablewrap" style="margin-top:16px">
       <table>
@@ -573,7 +601,7 @@
           <option value="closed">closed — vocabulary terms only</option></select></div>
         <input type="file" id="vocab-file" accept=".csv,.tsv,.xlsx,.ttl,.rdf,.nt" hidden>
         <div class="drop" id="vocab-drop">Click to choose a vocabulary file</div>
-        <button class="btn-primary" id="vocab-btn" style="margin-top:12px" disabled>Load vocabulary</button>
+        <button class="btn-primary" id="vocab-btn" data-perm="knowledge" style="margin-top:12px" disabled>Load vocabulary</button>
         <div class="up-result" id="vocab-result" hidden></div>
       </div>
       <div class="tablewrap up-card">
@@ -585,7 +613,7 @@
           <input type="text" id="graph-name" placeholder="e.g. corporate-taxonomy"></div>
         <input type="file" id="graph-file" accept=".csv,.tsv,.ttl,.rdf,.nt,.graphml,.json" hidden>
         <div class="drop" id="graph-drop">Click to choose a graph file</div>
-        <button class="btn-primary" id="graph-btn" style="margin-top:12px" disabled>Import graph</button>
+        <button class="btn-primary" id="graph-btn" data-perm="knowledge" style="margin-top:12px" disabled>Import graph</button>
         <div class="up-result" id="graph-result" hidden></div>
       </div>
     </div>
@@ -614,8 +642,8 @@
       <div class="controls">
         <span class="stage" style="font-weight:600">Self-correction proposals — OOV surfaces, fuzzy-link aliases, mislink flags</span>
         <span class="pager">
-          <button id="vocab-mine" class="act run">Mine proposals</button>
-          <button id="vocab-apply" class="act ok">Apply approved</button>
+          <button id="vocab-mine" class="act run" data-perm="knowledge">Mine proposals</button>
+          <button id="vocab-apply" class="act ok" data-perm="knowledge">Apply approved</button>
         </span>
       </div>
       <table>
@@ -647,9 +675,38 @@
     </div>
   </div>
 
+  <div class="page" data-page="admin" style="margin-top:16px">
+    <div class="tablewrap up-card" style="max-width:560px">
+      <h3>Create user</h3>
+      <p class="hint">Roles: admin (everything), ontologist (knowledge approvals, vocabularies),
+      data_engineer (pipeline runs), management (read-only + reports).</p>
+      <div class="field"><label for="nu-name">Username</label>
+        <input type="text" id="nu-name" autocomplete="off"></div>
+      <div class="field"><label for="nu-pass">Password</label>
+        <input type="password" id="nu-pass" autocomplete="new-password"></div>
+      <div class="field"><label for="nu-role">Role</label>
+        <select id="nu-role">
+          <option value="management">management — read-only + reports</option>
+          <option value="data_engineer">data_engineer — pipeline runs</option>
+          <option value="ontologist">ontologist — knowledge approvals</option>
+          <option value="admin">admin — everything</option>
+        </select></div>
+      <button class="btn-primary" id="nu-btn">Create user</button>
+      <div class="up-result" id="nu-result" hidden></div>
+    </div>
+    <div class="tablewrap" style="margin-top:16px">
+      <table>
+        <caption>Users — role changes, disable, and password resets revoke sessions immediately</caption>
+        <thead><tr><th>User</th><th>Role</th><th>Status</th><th>Last login</th><th>Actions</th></tr></thead>
+        <tbody id="user-rows"></tbody>
+      </table>
+      <div class="empty" id="user-empty">No users.</div>
+    </div>
+  </div>
+
   <div class="page" data-page="upload" style="margin-top:16px">
     <div class="up-grid">
-      <div class="tablewrap up-card">
+      <div class="tablewrap up-card" data-perm="pipeline">
         <h3>Upload a folder from this computer</h3>
         <p class="hint">Pick a folder of documents (PDF, Word, PowerPoint, Excel, Markdown, HTML, text). Files upload to the server and join the ingestion queue.</p>
         <div class="drop" id="drop">Click to choose a folder, or drag &amp; drop files here</div>
@@ -660,7 +717,7 @@
         <button class="btn-primary" id="up-btn" disabled>Upload &amp; enqueue</button>
         <div id="up-result"></div>
       </div>
-      <div class="tablewrap up-card">
+      <div class="tablewrap up-card" data-perm="pipeline">
         <h3>Enqueue a server / shared folder</h3>
         <p class="hint">Point to a folder already on the server or shared filesystem. All documents in it are queued recursively for the worker fleet.</p>
         <div class="field"><label for="folder-path">Folder path</label>
@@ -678,7 +735,7 @@
     <div class="tablewrap" style="margin-top:16px">
       <div class="controls">
         <span class="stage" style="font-weight:600">SharePoint sources</span>
-        <span class="pager"><button id="sp-refresh">Refresh</button><button id="sp-sync-all" class="act run">Sync all</button></span>
+        <span class="pager"><button id="sp-refresh">Refresh</button><button id="sp-sync-all" class="act run" data-perm="pipeline">Sync all</button></span>
       </div>
       <table>
         <caption>Connected SharePoint libraries — sync downloads documents into the queue (incremental)</caption>
@@ -697,7 +754,7 @@
           <div class="field"><label for="sp-library">Drive ID / library</label><input type="text" id="sp-library" placeholder="Documents (or Graph drive id)"></div>
           <div class="field"><label for="sp-folder">Folder (optional)</label><input type="text" id="sp-folder" placeholder="Policies/2026"></div>
         </div>
-        <button class="btn-primary" id="sp-add">Add source</button>
+        <button class="btn-primary" id="sp-add" data-perm="pipeline">Add source</button>
         <div id="sp-result"></div>
       </div>
     </div>
@@ -1222,8 +1279,8 @@ async function openDrawer(docId) {
         esc(rel.valid_from || "…") + " → " + esc(rel.valid_to || "…") +
         "</span><span>" + esc(rel.status) + "</span><span>#" + rel.fact_id +
         (rel.supersedes ? " supersedes #" + rel.supersedes : "") + "</span>" +
-        "<span style='margin-left:auto'><button class='act ok' data-review='accepted' data-fact='" +
-        rel.fact_id + "'>accept</button> <button class='act bad' data-review='rejected' data-fact='" +
+        "<span style='margin-left:auto'><button class='act ok' data-perm='knowledge' data-review='accepted' data-fact='" +
+        rel.fact_id + "'>accept</button> <button class='act bad' data-perm='knowledge' data-review='rejected' data-fact='" +
         rel.fact_id + "'>reject</button></span></div></div>";
     }
   } else if (d && d.status !== "done") {
@@ -1279,7 +1336,7 @@ function delta(after, before) {
 }
 
 function metricsPanel(docId, mets) {
-  let h = "<h3>Accuracy metrics <button id='refine-btn' class='refine-btn'>Refine accuracy</button></h3>";
+  let h = "<h3>Accuracy metrics <button id='refine-btn' class='refine-btn' data-perm='pipeline'>Refine accuracy</button></h3>";
   if (!mets || !mets.length) {
     return h + "<p class='stage'>No metrics recorded yet.</p>";
   }
@@ -1521,6 +1578,7 @@ function multiLine(days, series, fixedMax) {
 }
 
 let reportsRange = 30;
+let reportsMode = "daily";
 
 function renderReports(days) {
   $("ch-docs").innerHTML = stackedBars(
@@ -1596,6 +1654,18 @@ function renderCoverage(c) {
 }
 
 async function pollReports() {
+  if (reportsMode === "weekly") {
+    try {
+      const r = await fetch("/reports/weekly?weeks=" + Math.max(4, Math.ceil(reportsRange / 7)));
+      if (r.status === 401) { location = "/login"; return; }
+      if (r.ok) {
+        const data = await r.json();
+        renderWeekly(data);
+        $("reports-stamp").textContent = "weekly aggregation · " + data.weeks.length + " week(s)";
+      }
+    } catch (_) { /* best-effort */ }
+    return;
+  }
   try {
     const r = await fetch("/metrics/daily?days=" + reportsRange);
     if (r.status === 401) { location = "/login"; return; }
@@ -1613,6 +1683,50 @@ async function pollReports() {
     const c = await fetch("/metrics/coverage");
     if (c.ok) renderCoverage(await c.json());
   } catch (_) { /* best-effort */ }
+}
+
+function renderWeekly(data) {
+  const weeks = data.weeks.map((w) => Object.assign({}, w, { day: w.week }));
+  $("reports-title").textContent = "Weekly run summaries";
+  $("card-tiers").style.display = "none";
+  $("card-latency").style.display = "none";
+  $("weekly-table").hidden = false;
+  $("daily-rows").closest(".tablewrap").style.display = "none";
+  $("ch-docs").innerHTML = stackedBars(
+    weeks.map((d) => ({ day: d.day, done: d.docs_done, failed: d.docs_failed, skipped: d.docs_skipped })),
+    ["done", "failed", "skipped"], DPAL);
+  $("lg-docs").innerHTML = legend([["done", DPAL.done], ["failed", DPAL.failed], ["skipped", DPAL.skipped]]);
+  $("ch-facts").innerHTML = areaLine(weeks, (d) => d.facts, DPAL.extract);
+  const tdays = weeks.map((d) => {
+    const s = d.tokens_by_step || {};
+    return { day: d.day, extract: s.extract || 0, metadata: s.metadata || 0,
+      verify: (s.verify || 0) + (s.judge_gate || 0),
+      refine: (s.refine_extract || 0) + (s.refine_verify || 0),
+      other: (s.big_extract || 0) + (s.embed || 0) };
+  });
+  $("ch-tokens").innerHTML = stackedBars(tdays, ["extract", "metadata", "verify", "refine", "other"], DPAL);
+  $("lg-tokens").innerHTML = legend([["extract", DPAL.extract], ["metadata", DPAL.metadata],
+    ["verify/judge", DPAL.verify], ["refine", DPAL.refine], ["big/embed", DPAL.other]]);
+  $("ch-quality").innerHTML = multiLine(weeks, [
+    { sel: (d) => d.gate_rate, color: DPAL.gate, label: "gate", fmt: (v) => v.toFixed(2) },
+    { sel: (d) => d.verified_rate, color: DPAL.verified, label: "verified", fmt: (v) => v.toFixed(2) }], 1);
+  const tb = $("weekly-rows");
+  tb.innerHTML = "";
+  for (const w of [...data.weeks].reverse()) {
+    const tr = document.createElement("tr");
+    tr.style.cursor = "default";
+    tr.innerHTML = "<td class='doc'>" + esc(w.week) + "</td>" +
+      "<td class='time'>" + fmtN(w.docs_done) + "</td>" +
+      "<td class='time" + (w.docs_failed ? " bad" : "") + "'>" + fmtN(w.docs_failed) + "</td>" +
+      "<td class='time'>" + fmtN(w.docs_skipped) + "</td>" +
+      "<td class='time'>" + fmtN(w.facts) + "</td>" +
+      "<td class='time'>" + fmtN(w.tokens_total) + "</td>" +
+      "<td class='time'>" + fmtN(w.llm_calls) + "</td>" +
+      "<td class='time'>" + (w.gate_rate != null ? Math.round(w.gate_rate * 100) + "%" : "—") + "</td>" +
+      "<td class='time'>" + (w.verified_rate != null ? Math.round(w.verified_rate * 100) + "%" : "—") + "</td>";
+    tb.appendChild(tr);
+  }
+  renderCostTop(data.top_docs || []);
 }
 
 async function pollDailyStrip() {
@@ -1800,7 +1914,7 @@ async function pollDead() {
         "<td class='facts'>" + d.attempts + "</td>" +
         "<td><span class='err' title='" + esc(d.error) + "'>" + esc(d.error || "") + "</span></td>" +
         "<td class='time'>" + (d.finished_at ? fmtT(d.finished_at) : "—") + "</td>" +
-        "<td><button class='act run'>retry</button></td>";
+        "<td><button class='act run' data-perm='pipeline'>retry</button></td>";
       tr.querySelector("button").addEventListener("click", async (e) => {
         e.stopPropagation();
         await fetch("/queue/" + d.id + "/retry", { method: "POST" });
@@ -1825,7 +1939,7 @@ async function pollAliases() {
         "<td><div class='doc'>" + esc(a.alias) + "</div></td>" +
         "<td>" + esc(a.candidate) + "</td>" +
         "<td class='time'>" + fmtT(a.created_at) + "</td>" +
-        "<td><button class='act ok'>approve</button> <button class='act bad'>reject</button></td>";
+        "<td><button class='act ok' data-perm='knowledge'>approve</button> <button class='act bad' data-perm='knowledge'>reject</button></td>";
       const [ok, no] = tr.querySelectorAll("button");
       ok.addEventListener("click", async () => {
         await fetch("/aliases/" + encodeURIComponent(a.alias) + "/approve", { method: "POST" });
@@ -2212,6 +2326,7 @@ const PAGES = {
   review: ["Review & Governance", "Active-learning review queue, alias decisions and dead-letter recovery."],
   vocab: ["Vocabularies & Graphs", "Load controlled vocabularies and import reference graphs — versioned, governed, linked into extraction."],
   upload: ["Upload Documents", "Point to a folder or upload files to enqueue documents for ingestion."],
+  admin: ["Users & Roles", "Manage accounts: admin, ontologist, data engineer, management. Changes revoke sessions immediately."],
 };
 function showPage(name) {
   document.querySelectorAll("[data-page]").forEach((el) => {
@@ -2228,6 +2343,7 @@ function showPage(name) {
   if (name === "graph" && !gNodes.length) loadGraph(null);
   if (name === "reports") pollReports();
   if (name === "vocab") pollVocab();
+  if (name === "admin") pollAdmin();
   if (name === "upload") { pollUploadQueue(); pollSharePoint(); }
 }
 document.querySelectorAll("#sidebar a.nav").forEach((a) => {
@@ -2356,8 +2472,8 @@ async function pollVocab() {
         "<span class='badge queued'>superseded</span>";
       const issues = (v.errors || []).concat(v.warnings || []);
       const actions = v.status === "staged" ?
-        "<button class='act ok' data-vapprove='" + v.id + "'>approve</button> " +
-        "<button class='act bad' data-vreject='" + v.id + "'>reject</button>" : "";
+        "<button class='act ok' data-perm='knowledge' data-vapprove='" + v.id + "'>approve</button> " +
+        "<button class='act bad' data-perm='knowledge' data-vreject='" + v.id + "'>reject</button>" : "";
       tr.innerHTML = "<td class='doc'>" + esc(v.name) + "</td>" +
         "<td class='time'>v" + v.version + "</td>" +
         "<td title='" + esc(issues.join("\n") || "validation clean") + "'>" + badge +
@@ -2422,8 +2538,8 @@ async function pollProposals() {
         "<td class='time'>" + esc(p.target_term || "—") + "</td>" +
         "<td class='time'>" + p.hits + "</td>" +
         "<td class='stage'>" + esc(p.reason || "") + "</td>" +
-        "<td><button class='act ok' data-papprove='" + p.id + "'>approve</button> " +
-        "<button class='act bad' data-preject='" + p.id + "'>reject</button></td>";
+        "<td><button class='act ok' data-perm='knowledge' data-papprove='" + p.id + "'>approve</button> " +
+        "<button class='act bad' data-perm='knowledge' data-preject='" + p.id + "'>reject</button></td>";
       tb.appendChild(tr);
     }
     tb.querySelectorAll("[data-papprove]").forEach((b) => b.addEventListener("click", async () => {
@@ -2540,7 +2656,7 @@ async function pollSharePoint() {
         "<td><span class='badge " + (s.backend === "online" ? "running" : "done") + "'>" + esc(s.backend) + "</span></td>" +
         "<td><span class='path'>" + loc + "</span></td>" +
         "<td class='time'>" + esc(s.last_status || "never") + "</td>" +
-        "<td><button class='act run'>Sync</button> <button class='act'>Full</button></td>";
+        "<td><button class='act run' data-perm='pipeline'>Sync</button> <button class='act' data-perm='pipeline'>Full</button></td>";
       const [sync, full] = tr.querySelectorAll("button");
       const doSync = async (isFull, btn) => {
         btn.disabled = true; const old = btn.textContent; btn.textContent = "syncing…";
@@ -2590,8 +2706,22 @@ $("sp-add").addEventListener("click", async () => {
 $("rq-strategy").addEventListener("change", () => pollImprove());
 
 $("reports-range").addEventListener("change", (e) => { reportsRange = Number(e.target.value); pollReports(); });
-$("export-csv").addEventListener("click", () => window.open("/metrics/daily/export?days=" + reportsRange + "&format=csv"));
-$("export-json").addEventListener("click", () => window.open("/metrics/daily/export?days=" + reportsRange + "&format=json"));
+$("reports-mode").addEventListener("change", (e) => {
+  reportsMode = e.target.value;
+  const weekly = reportsMode === "weekly";
+  $("reports-title").textContent = weekly ? "Weekly run summaries" : "Daily run summaries";
+  $("card-tiers").style.display = weekly ? "none" : "";
+  $("card-latency").style.display = weekly ? "none" : "";
+  $("weekly-table").hidden = !weekly;
+  $("daily-rows").closest(".tablewrap").style.display = weekly ? "none" : "";
+  pollReports();
+});
+$("export-csv").addEventListener("click", () => window.open(reportsMode === "weekly"
+  ? "/reports/weekly/export?weeks=" + Math.max(4, Math.ceil(reportsRange / 7)) + "&format=csv"
+  : "/metrics/daily/export?days=" + reportsRange + "&format=csv"));
+$("export-json").addEventListener("click", () => window.open(reportsMode === "weekly"
+  ? "/reports/weekly/export?weeks=" + Math.max(4, Math.ceil(reportsRange / 7)) + "&format=json"
+  : "/metrics/daily/export?days=" + reportsRange + "&format=json"));
 
 $("doc-search").addEventListener("input", (e) => { docFilter = e.target.value; docPage = 0; renderRows(); });
 $("doc-status").addEventListener("change", (e) => { docStatus = e.target.value; docPage = 0; renderRows(); });
@@ -2599,7 +2729,101 @@ $("doc-sort").addEventListener("change", (e) => { docSort = e.target.value; rend
 $("doc-prev").addEventListener("click", () => { docPage--; renderRows(); });
 $("doc-next").addEventListener("click", () => { docPage++; renderRows(); });
 
+// ---- RBAC: session, role gating, user admin ----
+const _origFetch = window.fetch;
+window.fetch = async (...args) => {
+  const r = await _origFetch(...args);
+  if (r.status === 403) {
+    try { const j = await r.clone().json(); alert(j.detail || "Your role does not permit this action"); }
+    catch (_) { /* ignore */ }
+  }
+  return r;
+};
+
+let session = { auth_enabled: false, authenticated: true, username: null, role: null };
+async function loadSession() {
+  try {
+    const r = await _origFetch("/session");
+    if (r.ok) session = await r.json();
+  } catch (_) { /* offline */ }
+  if (session.auth_enabled && !session.authenticated) { location = "/login"; return; }
+  if (session.role) {
+    document.body.dataset.role = session.role;
+    $("user-chip").hidden = false;
+    $("user-name").textContent = session.username;
+    $("user-role").textContent = session.role;
+    $("sidefoot-note").hidden = true;
+  }
+}
+$("logout-btn").addEventListener("click", async () => {
+  try { await _origFetch("/logout", { method: "POST" }); } catch (_) { /* ignore */ }
+  location = "/login";
+});
+
+async function pollAdmin() {
+  try {
+    const r = await fetch("/admin/users");
+    if (!r.ok) return;
+    const rows = await r.json();
+    const tb = $("user-rows");
+    tb.innerHTML = "";
+    $("user-empty").hidden = rows.length > 0;
+    for (const u of rows) {
+      const tr = document.createElement("tr");
+      tr.style.cursor = "default";
+      tr.innerHTML = "<td class='doc'>" + esc(u.username) + "</td>" +
+        "<td><select data-urole='" + esc(u.username) + "'>" +
+        ["admin", "ontologist", "data_engineer", "management"].map((r) =>
+          "<option" + (r === u.role ? " selected" : "") + ">" + r + "</option>").join("") +
+        "</select></td>" +
+        "<td><span class='badge " + (u.disabled ? "failed" : "done") + "'>" +
+        (u.disabled ? "disabled" : "active") + "</span></td>" +
+        "<td class='time'>" + (u.last_login ? fmtT(u.last_login) : "never") + "</td>" +
+        "<td><button class='act' data-udisable='" + esc(u.username) + "' data-disabled='" +
+        (u.disabled ? "0" : "1") + "'>" + (u.disabled ? "enable" : "disable") + "</button> " +
+        "<button class='act' data-upass='" + esc(u.username) + "'>reset password</button></td>";
+      tb.appendChild(tr);
+    }
+    tb.querySelectorAll("[data-urole]").forEach((s) => s.addEventListener("change", async () => {
+      await fetch("/admin/users/" + encodeURIComponent(s.dataset.urole) + "/role", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ role: s.value }) });
+      pollAdmin();
+    }));
+    tb.querySelectorAll("[data-udisable]").forEach((b) => b.addEventListener("click", async () => {
+      await fetch("/admin/users/" + encodeURIComponent(b.dataset.udisable) + "/disable", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ disabled: b.dataset.disabled === "1" }) });
+      pollAdmin();
+    }));
+    tb.querySelectorAll("[data-upass]").forEach((b) => b.addEventListener("click", async () => {
+      const p = prompt("New password for " + b.dataset.upass + ":");
+      if (!p) return;
+      await fetch("/admin/users/" + encodeURIComponent(b.dataset.upass) + "/password", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: p }) });
+      pollAdmin();
+    }));
+  } catch (_) { /* best-effort */ }
+}
+$("nu-btn").addEventListener("click", async () => {
+  const res = $("nu-result");
+  res.hidden = false; res.className = "up-result"; res.textContent = "Creating…";
+  try {
+    const r = await fetch("/admin/users", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: $("nu-name").value, password: $("nu-pass").value,
+                             role: $("nu-role").value }) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.detail || r.status);
+    res.textContent = "Created " + j.username + " (" + j.role + ")";
+    $("nu-name").value = ""; $("nu-pass").value = "";
+    pollAdmin();
+  } catch (e) { res.className = "up-result err"; res.textContent = "Failed: " + e.message; }
+});
+
 (async function init() {
+  await loadSession();
   try {
     await loadRuns();
     $("banner").style.display = "none";
@@ -2628,7 +2852,7 @@ $("doc-next").addEventListener("click", () => { docPage++; renderRows(); });
   pollReports();
   setInterval(pollReports, 60000);
   setMonitor(monitorOpen);
-  showPage("overview");
+  showPage(session.role === "management" ? "reports" : "overview");
 })();
 </script>
 </body>

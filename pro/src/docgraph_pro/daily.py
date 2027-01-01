@@ -166,6 +166,64 @@ def daily_series(conn, days: int = 30) -> list[dict]:
     ).fetchall()]
 
 
+def weekly_series(conn, weeks: int = 12) -> dict:
+    """ISO-week aggregations of the daily rollups for management reporting:
+    volume, cost by step, quality (mean of daily rates), plus the period's
+    top-cost documents. Read-only; all roles may view."""
+    weeks = max(1, min(weeks, 104))
+    days = weeks * 7
+    rows = conn.execute(
+        "SELECT date_trunc('week', day)::date AS wk, sum(docs_done), sum(docs_failed), "
+        "sum(docs_skipped), sum(facts), sum(runs), sum(tokens_prompt), "
+        "sum(tokens_completion), sum(tokens_total), sum(llm_calls), sum(escalated), "
+        "avg(gate_rate), avg(verified_rate) "
+        "FROM pro_daily_metrics WHERE day >= current_date - (%s || ' days')::interval "
+        "GROUP BY wk ORDER BY wk", (days,),
+    ).fetchall()
+    steps_by_week: dict = {}
+    for wk, steps in conn.execute(
+        "SELECT date_trunc('week', day)::date, tokens_by_step FROM pro_daily_metrics "
+        "WHERE day >= current_date - (%s || ' days')::interval", (days,),
+    ).fetchall():
+        agg = steps_by_week.setdefault(wk, {})
+        for k, v in (steps or {}).items():
+            agg[k] = agg.get(k, 0) + int(v)
+    out = []
+    for wk, done, failed, skipped, facts, runs, tp, tc, tt, calls, esc, gate, ver in rows:
+        out.append({
+            "week": wk.isoformat(), "docs_done": int(done), "docs_failed": int(failed),
+            "docs_skipped": int(skipped), "facts": int(facts), "runs": int(runs),
+            "tokens_prompt": int(tp), "tokens_completion": int(tc), "tokens_total": int(tt),
+            "llm_calls": int(calls), "escalated": int(esc),
+            "gate_rate": round(gate, 4) if gate is not None else None,
+            "verified_rate": round(ver, 4) if ver is not None else None,
+            "tokens_by_step": steps_by_week.get(wk, {}),
+        })
+    top = conn.execute(
+        "SELECT u.doc_id, d.title, sum(u.total_tokens) AS t, sum(u.calls) AS c "
+        "FROM pro_doc_usage u LEFT JOIN pro_documents d ON d.id = u.doc_id "
+        "WHERE u.at >= now() - (%s || ' days')::interval "
+        "GROUP BY u.doc_id, d.title ORDER BY t DESC LIMIT 10", (days,),
+    ).fetchall()
+    return {"weeks": out,
+            "top_docs": [{"doc_id": i, "title": t, "total_tokens": int(tt), "calls": int(c)}
+                         for i, t, tt, c in top]}
+
+
+def export_weekly_csv(rows: list[dict]) -> str:
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["week", "docs_done", "docs_failed", "docs_skipped", "facts", "runs",
+                "tokens_prompt", "tokens_completion", "tokens_total", "llm_calls",
+                "escalated", "gate_rate", "verified_rate"])
+    for r in rows:
+        w.writerow([r["week"], r["docs_done"], r["docs_failed"], r["docs_skipped"],
+                    r["facts"], r["runs"], r["tokens_prompt"], r["tokens_completion"],
+                    r["tokens_total"], r["llm_calls"], r["escalated"],
+                    r["gate_rate"], r["verified_rate"]])
+    return buf.getvalue()
+
+
 def export_csv(rows: list[dict]) -> str:
     buf = io.StringIO()
     w = csv.writer(buf)

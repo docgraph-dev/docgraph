@@ -6,9 +6,8 @@ ingestions from any process (CLI, API, jobs) stream to every connected browser.
 
 import asyncio
 import hashlib
-import hmac
 import json
-import secrets
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -31,13 +30,38 @@ from .events import EventEmitter
 from .pipeline import ingest_paths
 
 SESSION_COOKIE = "dg_session"
-# /sharepoint/notifications is exempt from the password gate (Graph cannot log
+# /sharepoint/notifications is exempt from the login gate (Graph cannot log
 # in) — it is gated by the per-source clientState secret instead.
 _SESSION_OPEN = ("/login", "/health", "/session", "/sharepoint/notifications")
 
+# Centralized write-permission rules (method, path pattern, permission).
+# All authenticated roles read; writes are gated by role:
+#   admin -> everything; ontologist -> knowledge; data_engineer -> pipeline;
+#   management -> read-only. Open dev mode (no users) bypasses enforcement.
+_WRITE_PERMS = [
+    ("POST", re.compile(r"^/facts/[^/]+/(correct|review)$"), "knowledge"),
+    ("POST", re.compile(r"^/aliases/[^/]+/(approve|reject)$"), "knowledge"),
+    ("POST", re.compile(r"^/vocabularies"), "knowledge"),
+    ("POST", re.compile(r"^/reference/graphs$"), "knowledge"),
+    ("POST", re.compile(r"^/resolve/semantic$"), "knowledge"),
+    ("POST", re.compile(r"^/infer$"), "knowledge"),
+    ("POST", re.compile(r"^/(ingest|enqueue|upload)$"), "pipeline"),
+    ("POST", re.compile(r"^/sharepoint/(sources|sync)$"), "pipeline"),
+    ("POST", re.compile(r"^/queue/[^/]+/retry$"), "pipeline"),
+    ("POST", re.compile(r"^/documents/[^/]+/refine$"), "pipeline"),
+    ("POST", re.compile(r"^/routing/learn$"), "pipeline"),
+    ("POST", re.compile(r"^/promote$"), "admin"),
+    ("POST", re.compile(r"^/improve/cycle$"), "admin"),
+    ("GET", re.compile(r"^/admin/"), "admin"),
+    ("POST", re.compile(r"^/admin/"), "admin"),
+]
 
-def _session_token(secret: str) -> str:
-    return hmac.new(secret.encode(), b"docgraph-session", hashlib.sha256).hexdigest()
+
+def _required_perm(method: str, path: str) -> str | None:
+    for m, pat, perm in _WRITE_PERMS:
+        if m == method and pat.search(path):
+            return perm
+    return None
 
 
 def _login_html(error: str = "") -> str:
@@ -63,40 +87,58 @@ def _login_html(error: str = "") -> str:
 </style></head>
 <body><form class="card" method="post" action="/login">
   <div class="mark">D</div><h1>DocGraph Pro</h1>
-  <p>Enter the dashboard password to continue.</p>
-  <input type="password" name="password" placeholder="Password" autofocus required>
+  <p>Sign in with your account.</p>
+  <input type="text" name="username" placeholder="Username" autofocus required
+         style="margin-bottom:10px">
+  <input type="password" name="password" placeholder="Password" required>
   <button>Sign in</button>__ERROR__
 </form></body></html>""".replace("__ERROR__", err)
 
 
 class AuthMiddleware:
-    """Password gate for the dashboard/API when DOCGRAPH_PRO_DASHBOARD_PASSWORD
-    is set. Pure ASGI (no response wrapping) so the SSE stream stays unbuffered.
-    Empty password = open, keeping dev/test setups unchanged."""
+    """RBAC gate: server-side session lookup attaches the user to the request;
+    write routes are checked against the role permission table. Pure ASGI (no
+    response wrapping) so the SSE stream stays unbuffered. Open dev mode (no
+    users, no env password) passes through unchanged."""
 
     def __init__(self, app, settings: Settings):
         self.app = app
         self.settings = settings
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or not self.settings.dashboard_password:
+        if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+        from . import auth
+
+        app = scope["app"]
         path = scope["path"]
-        if path in _SESSION_OPEN:
+        enabled = getattr(app.state, "auth_enabled", False)
+        if not enabled or path in _SESSION_OPEN:
+            scope.setdefault("state", {})["user"] = None
             await self.app(scope, receive, send)
             return
         req = Request(scope)
         token = req.cookies.get(SESSION_COOKIE)
-        secret = getattr(scope["app"].state, "session_secret", "")
-        if token and secret and hmac.compare_digest(token, _session_token(secret)):
-            await self.app(scope, receive, send)
+        user = None
+        if token:
+            with db.connection(app.state.settings) as c:
+                user = auth.session_user(c, token)
+        if user is None:
+            if path == "/dashboard" or "text/html" in req.headers.get("accept", ""):
+                resp = RedirectResponse("/login")
+            else:
+                resp = JSONResponse({"detail": "authentication required"}, status_code=401)
+            await resp(scope, receive, send)
             return
-        if path == "/dashboard" or "text/html" in req.headers.get("accept", ""):
-            resp = RedirectResponse("/login")
-        else:
-            resp = JSONResponse({"detail": "authentication required"}, status_code=401)
-        await resp(scope, receive, send)
+        perm = _required_perm(req.method, path)
+        if perm and not auth.can(user["role"], perm):
+            resp = JSONResponse(
+                {"detail": f"role '{user['role']}' lacks '{perm}' permission"}, status_code=403)
+            await resp(scope, receive, send)
+            return
+        scope.setdefault("state", {})["user"] = user
+        await self.app(scope, receive, send)
 
 
 class CorrectBody(BaseModel):
@@ -131,26 +173,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        from . import auth
+
         app.state.settings = settings
         app.state.embedder = get_embedder(settings)
         with db.connection(settings) as conn:
             dim = db.stored_dim(conn)
             if dim is None:
                 raise RuntimeError("Store not migrated. Run: docgraph pro migrate")
-            if settings.dashboard_password:
-                row = conn.execute(
-                    "SELECT value FROM pro_settings WHERE key = 'session_secret'"
-                ).fetchone()
-                if not row:
-                    conn.execute(
-                        "INSERT INTO pro_settings(key, value) VALUES ('session_secret', %s) "
-                        "ON CONFLICT (key) DO NOTHING", (secrets.token_hex(32),)
-                    )
-                    conn.commit()
-                    row = conn.execute(
-                        "SELECT value FROM pro_settings WHERE key = 'session_secret'"
-                    ).fetchone()
-                app.state.session_secret = row[0]
+            # single-password setups migrate to RBAC: the env password becomes
+            # the bootstrap admin account on first start
+            auth.bootstrap_admin(conn, settings.dashboard_password)
+            app.state.auth_enabled = auth.has_users(conn) or bool(settings.dashboard_password)
         yield
         db.close_pools()
 
@@ -168,47 +202,101 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/login", response_class=HTMLResponse)
     def login_page():
-        if not settings.dashboard_password:
+        if not getattr(app.state, "auth_enabled", False):
             return RedirectResponse("/dashboard")
         return _login_html()
 
     @app.post("/login")
     async def login(request: Request):
+        from . import auth
+
         is_json = request.headers.get("content-type", "").startswith("application/json")
         if is_json:
-            password = (await request.json()).get("password", "")
+            body = await request.json()
+            username, password = body.get("username", ""), body.get("password", "")
         else:
-            password = (await request.form()).get("password", "")
-        if not settings.dashboard_password or not hmac.compare_digest(
-            password, settings.dashboard_password
-        ):
+            form = await request.form()
+            username, password = form.get("username", ""), form.get("password", "")
+        with conn() as c:
+            user = auth.authenticate(c, username, password)
+            token = auth.create_session(c, username) if user else None
+        if not user:
             if is_json:
-                return JSONResponse({"detail": "wrong password"}, status_code=401)
-            return HTMLResponse(_login_html("Wrong password — try again."), status_code=401)
+                return JSONResponse({"detail": "wrong username or password"}, status_code=401)
+            return HTMLResponse(_login_html("Wrong username or password — try again."),
+                                status_code=401)
         if is_json:
-            resp = JSONResponse({"status": "ok"})
+            resp = JSONResponse({"status": "ok", **user})
         else:
             resp = RedirectResponse("/dashboard", status_code=303)
         resp.set_cookie(
-            SESSION_COOKIE, _session_token(app.state.session_secret),
-            httponly=True, samesite="lax", max_age=7 * 24 * 3600, path="/",
+            SESSION_COOKIE, token,
+            httponly=True, samesite="lax", max_age=auth.SESSION_DAYS * 24 * 3600, path="/",
         )
         return resp
 
     @app.post("/logout")
-    def logout():
+    def logout(request: Request):
+        from . import auth
+
+        token = request.cookies.get(SESSION_COOKIE)
+        if token:
+            with conn() as c:
+                auth.revoke_session(c, token)
         resp = JSONResponse({"status": "ok"})
         resp.delete_cookie(SESSION_COOKIE, path="/")
         return resp
 
     @app.get("/session")
     def session_status(request: Request):
-        if not settings.dashboard_password:
-            return {"auth_enabled": False, "authenticated": True}
-        token = request.cookies.get(SESSION_COOKIE)
-        secret = getattr(app.state, "session_secret", "")
-        ok = bool(token and secret) and hmac.compare_digest(token, _session_token(secret))
-        return {"auth_enabled": True, "authenticated": ok}
+        from . import auth
+
+        if not getattr(app.state, "auth_enabled", False):
+            return {"auth_enabled": False, "authenticated": True,
+                    "username": None, "role": None}
+        with conn() as c:
+            user = auth.session_user(c, request.cookies.get(SESSION_COOKIE))
+        return {"auth_enabled": True, "authenticated": user is not None,
+                "username": user["username"] if user else None,
+                "role": user["role"] if user else None}
+
+    @app.get("/admin/users")
+    def admin_users():
+        from . import auth
+
+        with conn() as c:
+            return auth.list_users(c)
+
+    @app.post("/admin/users")
+    def admin_create_user(body: dict):
+        from . import auth
+
+        with conn() as c:
+            r = auth.create_user(c, body.get("username", ""), body.get("password", ""),
+                                 body.get("role", "management"), actor="api")
+        app.state.auth_enabled = True
+        return r
+
+    @app.post("/admin/users/{username}/role")
+    def admin_set_role(username: str, body: dict):
+        from . import auth
+
+        with conn() as c:
+            return auth.set_role(c, username, body.get("role", ""), actor="api")
+
+    @app.post("/admin/users/{username}/disable")
+    def admin_disable(username: str, body: dict):
+        from . import auth
+
+        with conn() as c:
+            return auth.set_disabled(c, username, bool(body.get("disabled", True)), actor="api")
+
+    @app.post("/admin/users/{username}/password")
+    def admin_reset_password(username: str, body: dict):
+        from . import auth
+
+        with conn() as c:
+            return auth.reset_password(c, username, body.get("password", ""), actor="api")
 
     @app.get("/search")
     def do_search(
@@ -829,6 +917,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return Response(
             daily.export_csv(rows), media_type="text/csv",
             headers={"Content-Disposition": "attachment; filename=docgraph-daily.csv"},
+        )
+
+    @app.get("/reports/weekly")
+    def reports_weekly(weeks: int = 12):
+        from . import daily
+
+        with conn() as c:
+            return daily.weekly_series(c, weeks)
+
+    @app.get("/reports/weekly/export")
+    def reports_weekly_export(weeks: int = 12, format: str = "csv"):
+        from . import daily
+
+        with conn() as c:
+            data = daily.weekly_series(c, weeks)
+        if format == "json":
+            return Response(
+                json.dumps(data, indent=2), media_type="application/json",
+                headers={"Content-Disposition": "attachment; filename=docgraph-weekly.json"},
+            )
+        return Response(
+            daily.export_weekly_csv(data["weeks"]), media_type="text/csv",
+            headers={"Content-Disposition": "attachment; filename=docgraph-weekly.csv"},
         )
 
     @app.get("/metrics/coverage")

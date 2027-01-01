@@ -212,8 +212,12 @@ reserve. Beyond ~8 workers put **PgBouncer** (transaction pooling) in front.
 
 ## 10. Security & DR
 
-- Dashboard password gate (signed HttpOnly cookie, 7 d). Rotate: edit
-  `pro/.env`, recreate dashboard, delete `pro_settings` key `session_secret`.
+- RBAC: four roles (admin / ontologist / data_engineer / management), DB users
+  with PBKDF2 password hashes, server-side revocable sessions (HttpOnly cookie,
+  7 d). The env `DOCGRAPH_PRO_DASHBOARD_PASSWORD` bootstraps the first admin;
+  manage accounts in the Users & Roles page or `pro user-*`. Writes are enforced
+  server-side per role; all roles read. Rotate a password: `pro user-password`
+  (revokes sessions immediately).
 - DB on a private subnet with TLS; secrets only in env/`.env` (gitignored).
 - PITR + replica promotion tested quarterly; CAS uploads versioned in object
   storage; the append-only fact/review/audit trail is the governance record.

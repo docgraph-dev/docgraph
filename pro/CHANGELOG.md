@@ -429,5 +429,22 @@
   proposal-approve/proposal-reject/apply/relink/reingest; REST governance +
   proposals + reingest endpoints; dashboard status badges, approve/reject, and
   proposals panel.
+- Role-based access control (4 roles): **admin** (everything incl. user
+  management), **ontologist** (knowledge decisions: fact reviews/corrections,
+  aliases, vocabulary governance + proposals, reference graphs, relink/re-ingest
+  orchestration, inference), **data_engineer** (pipeline runs: ingest/enqueue/
+  upload, queue retries, SharePoint sources/sync, refine, routing-learn),
+  **management** (read-only + reports). DB users (`pro_users`, PBKDF2-HMAC-SHA256
+  hashes) + server-side revocable sessions (`pro_sessions`, HttpOnly cookie, 7d);
+  the env `DOCGRAPH_PRO_DASHBOARD_PASSWORD` bootstraps the first admin on start,
+  migrating single-password setups seamlessly. Centralized write-permission rules
+  in the pure-ASGI middleware (SSE-safe); all roles read, writes gated; role
+  changes/disable/password resets revoke sessions immediately. Admin page (user
+  create/role/disable/reset), CLI user-add/-list/-role/-disable/-password,
+  dashboard role chip + sign-out + per-role control hiding + 403 notices.
+  **Weekly reports** for management: ISO-week aggregation of the daily rollups
+  (volume, cost by step, quality, top-cost docs) — Reports page daily/weekly
+  toggle, `GET /reports/weekly` + CSV/JSON export. Open dev mode (no users, no
+  env password) unchanged.
 - Tests: 9 pure unit + Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.
