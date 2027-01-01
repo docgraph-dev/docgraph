@@ -59,5 +59,5 @@ contributors grant the necessary relicensing rights via the CLA if chosen.
 
 ## Contact
 
-Commercial licensing: licensing@docgraph.co.uk (placeholder — set up before
+Commercial licensing: info@globalpredictive.com (placeholder — set up before
 publishing). https://docgraph.co.uk
