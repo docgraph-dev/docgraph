@@ -234,6 +234,31 @@ def test_explore_rejects_worse_challenger(conn, settings, tmp_path, monkeypatch)
     assert profiles.resolve(conn, "policy", "md")["profile_id"] == pid
 
 
+def test_explore_survives_chunk_failures(conn, settings, tmp_path, monkeypatch):
+    from docgraph.models import ChunkExtraction, Relation
+
+    from docgraph_pro import pipeline
+
+    _explore_env(conn, tmp_path, monkeypatch, judge_rate=1.0)
+    x = ChunkExtraction(entities=[], relations=[Relation(
+        subject="S", predicate="references", object="O", evidence="ev")])
+    calls = {"n": 0}
+
+    def flaky(llm, ch, dt, ont, **kw):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("completion length limit reached")
+        return (x, 1)
+
+    monkeypatch.setattr(pipeline, "_extract_chunk", flaky)
+    profiles._activate(conn, "policy", "md", {"chunk_size": 12000},
+                       {"verified_rate": 0.5, "n": 8}, 0.3, "t")
+    conn.commit()
+    res = profiles.explore(conn, settings, budget_tokens=200000)
+    assert len(res) == 1                                  # trial completed despite failures
+    assert res[0]["verdict"] == "promoted"
+
+
 def test_explore_daily_budget_cap(conn, settings, tmp_path, monkeypatch):
     _explore_env(conn, tmp_path, monkeypatch, judge_rate=1.0)
     profiles._activate(conn, "policy", "md", {"chunk_size": 12000},

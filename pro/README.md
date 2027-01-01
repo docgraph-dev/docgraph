@@ -296,6 +296,40 @@ latency/day, the full daily table, top-cost documents, and a learning/graph cove
 card. 7/30/90-day selector, **CSV/JSON export** (`GET /metrics/daily/export`). The
 Overview page carries a last-7-days strip (docs/day, tokens/day, success rate, gate rate).
 
+## Business areas: cost attribution & token budgets
+
+A company has multiple **business areas**; every data source is tagged with one or more
+so token cost is attributable to the area that owns the data.
+
+    docgraph pro area-add Cardiology --budget 50000000 --period monthly --warn-pct 80
+    docgraph pro area-list                 # current-period spend vs budget + state
+    docgraph pro area-usage --periods 6    # spend history + unattributed cost
+    docgraph pro enqueue <folder> --area Cardiology --area Research --over-budget stop
+    docgraph pro ingest <file> --area Cardiology
+    docgraph pro sharepoint-add --name policy-library --site-url ... --area Cardiology
+
+- **Tagging**: SharePoint sources, enqueue batches, browser uploads and direct ingests
+  carry area tags (multi-select in the dashboard, `--area` repeatable in the CLI, `areas`
+  in the REST bodies). Tagging is **required once any area exists**; legacy untagged
+  documents report as **unattributed**. Tags flow queue → worker → `pro_documents`.
+- **Attribution**: a document's tokens are split **evenly** across its tags (remainder to
+  the first tag) and accumulated in an incremental per-period ledger (`pro_area_spend`)
+  at cost-flush time — budget checks stay O(areas), no usage-table aggregation at scale.
+- **Budgets**: each area has a token budget on a calendar period — **monthly / weekly /
+  daily** (per-area configurable, default monthly), reset automatically at the boundary.
+  Crossing the warn threshold (default 80%) raises an audited, once-per-period alert;
+  at 100% the area is **exceeded**.
+- **Enforcement is per data source**: `stop` (default) holds the source's new documents
+  at claim time when a tagged area is exceeded — queued, not claimed; in-flight documents
+  finish, and the hold releases automatically on the next period or a budget raise.
+  `warn` sources keep ingesting and only alert. Direct ingests over a stopped budget are
+  refused (CLI error / HTTP 409). The queue panel shows the held count.
+- **Surfaces**: Reports page — spend-vs-budget meters, state badges, per-period history,
+  unattributed bucket, **CSV export** (`GET /areas/usage?format=csv`); Admin page — area
+  create/edit (budget, period, warn %); `GET /areas` (all roles read) ·
+  `POST /admin/areas` (admin). Every budget alert is audited (`area_budget_warning` /
+  `area_budget_exceeded`).
+
 **Access control (4 roles)** — set `DOCGRAPH_PRO_DASHBOARD_PASSWORD` (compose passthrough;
 keep it in gitignored `pro/.env`); on first start it bootstraps the **admin** account.
 Admin manages users in the dashboard's **Users & Roles** page or via CLI:
@@ -771,7 +805,8 @@ FastAPI (`docgraph pro serve-api`), the same surface the dashboard uses.
 `POST /admin/profiles/explore` · `POST /admin/profiles/{id}/pin` (admin only)
 
 **Cost & reports** — `GET /usage?limit=` · `GET /metrics/daily?days=` ·
-`GET /metrics/daily/export?days=&format=csv|json` · `GET /metrics/coverage`
+`GET /metrics/daily/export?days=&format=csv|json` · `GET /metrics/coverage` ·
+`GET /areas` · `GET /areas/usage?periods=&format=csv|json` · `POST /admin/areas` (admin)
 
 **Vocabularies & reference graphs** — `POST /vocabularies` (multipart) ·
 `GET /vocabularies?all=` · `GET /vocabularies/{name}/terms?q=` ·
@@ -810,6 +845,7 @@ FastAPI (`docgraph pro serve-api`), the same surface the dashboard uses.
 | Self-learning | `learn` · `export-training` |
 | Self-improvement | `evaluations` · `promote` · `champion` · `routing` · `drift` · `review-queue` · `improve-cycle` · `auto-improve` |
 | Adaptive profiles | `profiles` · `profiles-learn` · `profiles-explore` · `profile-pin` · `profile-trials` |
+| Business areas | `area-add` · `area-list` · `area-usage` (+ `--area`/`--over-budget` on `ingest`/`enqueue`/`sharepoint-add`) |
 | Users (RBAC) | `user-add` · `user-list` · `user-role` · `user-disable` · `user-password` |
 | Serve | `serve-api` · `serve-mcp` |
 

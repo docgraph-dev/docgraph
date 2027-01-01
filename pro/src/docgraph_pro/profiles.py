@@ -311,15 +311,21 @@ def explore(conn, settings, budget_tokens: int = 200000, sample: int = 6,
             xs = []
             with cost.attribute(did, "extract"):
                 for ch in chunking.chunks(md, size=challenger["chunk_size"]):
-                    x, _n = _extract_chunk(llm, ch, p["doc_type"], ont)
+                    try:
+                        x, _n = _extract_chunk(llm, ch, p["doc_type"], ont)
+                    except Exception:
+                        continue  # a bad chunk never kills the trial
                     xs.append(x)
             usage = cost.flush(conn, did, run_id="explore")
             tok_total += usage["total_tokens"]
             merged = type(xs[0])(entities=[], relations=[r for x in xs for r in x.relations]) if xs else None
             if merged is None or not merged.relations:
                 continue
-            rate, _esc = judge_gate(merged, llm, ont, settings.judge_sample,
-                                    settings.big_threshold)
+            try:
+                rate, _esc = judge_gate(merged, llm, ont, settings.judge_sample,
+                                        settings.big_threshold)
+            except Exception:
+                continue
             acc_sum += rate
             tested += 1
         if tested < 3:

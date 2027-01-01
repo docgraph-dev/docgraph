@@ -36,6 +36,10 @@ class FakeConn:
     def executemany(self, sql, seq):
         self.rows.extend(tuple(r) for r in seq)
 
+    def execute(self, sql, params=None):
+        # area-ledger lookups find no document/queue rows -> unattributed no-op
+        return SimpleNamespace(fetchone=lambda: None, fetchall=lambda: [])
+
 
 def test_record_without_binding_is_noop():
     cost.record(MODEL, _usage(10, 5))

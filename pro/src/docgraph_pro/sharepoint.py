@@ -47,6 +47,8 @@ class SourceConfig:
     vocab_name: str = ""           # controlled vocabulary bound to this source
     vocab_mode: str = ""           # open | closed (blank = vocabulary default)
     vocab_version: int | None = None  # explicit version (canary); None = active
+    areas: list = field(default_factory=list)  # business-area tags for cost attribution
+    over_budget_policy: str = "stop"  # stop | warn when a tagged area is over budget
     extra: dict = field(default_factory=dict)
 
 
@@ -336,7 +338,9 @@ def cfg_from_row(s: dict, creds: dict) -> SourceConfig:
         name=s["name"], backend=s["backend"], site_url=s["site_url"],
         drive_id=s["drive_id"], library=s["library"], folder=s["folder"],
         vocab_name=s.get("vocab_name") or "", vocab_mode=s.get("vocab_mode") or "",
-        vocab_version=s.get("vocab_version"), **creds)
+        vocab_version=s.get("vocab_version"),
+        areas=s.get("business_areas") or [],
+        over_budget_policy=s.get("over_budget_policy") or "stop", **creds)
 
 
 def ensure_subscription(conn, cfg: SourceConfig, webhook_url: str, client=None) -> str:
@@ -430,7 +434,9 @@ def sync_source(conn, settings, cfg: SourceConfig, full: bool = False,
                            source_uris=source_uris, source_modified=source_mod,
                            vocab_name=cfg.vocab_name or None,
                            vocab_mode=cfg.vocab_mode or None,
-                           vocab_version=cfg.vocab_version) if paths else {
+                           vocab_version=cfg.vocab_version,
+                           areas=cfg.areas or None,
+                           over_budget_policy=cfg.over_budget_policy) if paths else {
         "job_id": None, "enqueued": 0, "duplicates": 0, "already_ingested": 0, "scanned": 0}
 
     conn.execute(

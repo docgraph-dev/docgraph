@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS pro_documents (
     vocab_mode TEXT,
     vocab_version BIGINT,
     format TEXT,
+    business_areas TEXT[],
     ingested_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 -- idx_documents_source (source_uri, version DESC) is created in migrate()
@@ -167,6 +168,7 @@ CREATE INDEX IF NOT EXISTS idx_doc_metrics ON pro_doc_metrics (doc_id, id DESC);
 CREATE TABLE IF NOT EXISTS pro_jobs (
     id TEXT PRIMARY KEY,
     label TEXT,
+    business_areas TEXT[],
     total INT NOT NULL DEFAULT 0,
     enqueued_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     finished_at TIMESTAMPTZ
@@ -188,6 +190,8 @@ CREATE TABLE IF NOT EXISTS pro_queue (
     vocab_mode TEXT,
     vocab_version BIGINT,
     model_override TEXT,
+    business_areas TEXT[],
+    over_budget_policy TEXT NOT NULL DEFAULT 'stop',
     attempts INT NOT NULL DEFAULT 0,
     max_attempts INT NOT NULL DEFAULT 3,
     retry_after TIMESTAMPTZ,
@@ -598,9 +602,35 @@ CREATE TABLE IF NOT EXISTS pro_sharepoint_sources (
     vocab_name TEXT,
     vocab_mode TEXT,
     vocab_version BIGINT,
+    business_areas TEXT[],
+    over_budget_policy TEXT NOT NULL DEFAULT 'stop',
     last_sync TIMESTAMPTZ,
     last_status TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS pro_business_areas (
+    id BIGSERIAL PRIMARY KEY,
+    name TEXT UNIQUE NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    budget_tokens BIGINT,
+    budget_period TEXT NOT NULL DEFAULT 'monthly',
+    warn_pct INT NOT NULL DEFAULT 80,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS pro_area_spend (
+    area_id BIGINT NOT NULL,
+    period_start DATE NOT NULL,
+    tokens BIGINT NOT NULL DEFAULT 0,
+    docs BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (area_id, period_start)
+);
+CREATE TABLE IF NOT EXISTS pro_area_alerts (
+    area_id BIGINT NOT NULL,
+    period_start DATE NOT NULL,
+    kind TEXT NOT NULL,
+    at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (area_id, period_start, kind)
 );
 """
 
@@ -886,6 +916,21 @@ def migrate(conn: Connection, dim: int) -> None:
     for col, ddl in (("chunk_size", "INT"), ("model", "TEXT")):
         conn.execute(f"ALTER TABLE pro_doc_metrics ADD COLUMN IF NOT EXISTS {col} {ddl}")
     conn.execute("ALTER TABLE pro_doc_metrics ADD COLUMN IF NOT EXISTS vocab_id BIGINT")
+    for table in ("pro_documents", "pro_jobs", "pro_queue", "pro_sharepoint_sources"):
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS business_areas TEXT[]")
+    for table in ("pro_queue", "pro_sharepoint_sources"):
+        conn.execute(
+            f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS over_budget_policy "
+            "TEXT NOT NULL DEFAULT 'stop'"
+        )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_queue_areas ON pro_queue USING gin (business_areas) "
+        "WHERE status = 'queued'"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_documents_areas "
+        "ON pro_documents USING gin (business_areas)"
+    )
     conn.execute(
         "INSERT INTO pro_settings(key, value) VALUES ('vector_dim', %s) "
         "ON CONFLICT (key) DO NOTHING",
@@ -943,7 +988,8 @@ def truncate_all(conn: Connection) -> None:
         "pro_sharepoint_sources, pro_daily_metrics, pro_vocab_terms, pro_vocab_predicates, "
         "pro_vocabularies, pro_vocab_validations, pro_vocab_oov, pro_vocab_proposals, "
         "pro_vocab_links, pro_reference_triples, pro_reference_graphs, "
-        "pro_sessions, pro_users, pro_models, pro_profile_trials, pro_run_profiles "
+        "pro_sessions, pro_users, pro_models, pro_profile_trials, pro_run_profiles, "
+        "pro_area_alerts, pro_area_spend, pro_business_areas "
         "RESTART IDENTITY CASCADE"
     )
     conn.commit()
@@ -1345,17 +1391,25 @@ def corroboration_list(conn, limit: int = 100) -> list[dict]:
 
 
 def add_sharepoint_source(conn, name, backend, site_url, drive_id="", library="",
-                          folder="", vocab_name="", vocab_mode="", vocab_version=None) -> int:
+                          folder="", vocab_name="", vocab_mode="", vocab_version=None,
+                          areas=None, over_budget_policy="stop") -> int:
+    from . import areas as areas_mod
+
+    tags = areas_mod.validate_tags(conn, areas)
+    if over_budget_policy not in areas_mod.POLICIES:
+        raise SystemExit(f"over_budget_policy must be one of {areas_mod.POLICIES}")
     row = conn.execute(
         "INSERT INTO pro_sharepoint_sources(name, backend, site_url, drive_id, library, "
-        "folder, vocab_name, vocab_mode, vocab_version) "
-        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (name) DO UPDATE SET "
+        "folder, vocab_name, vocab_mode, vocab_version, business_areas, over_budget_policy) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (name) DO UPDATE SET "
         "backend=EXCLUDED.backend, site_url=EXCLUDED.site_url, drive_id=EXCLUDED.drive_id, "
         "library=EXCLUDED.library, folder=EXCLUDED.folder, "
         "vocab_name=EXCLUDED.vocab_name, vocab_mode=EXCLUDED.vocab_mode, "
-        "vocab_version=EXCLUDED.vocab_version RETURNING id",
+        "vocab_version=EXCLUDED.vocab_version, "
+        "business_areas=EXCLUDED.business_areas, "
+        "over_budget_policy=EXCLUDED.over_budget_policy RETURNING id",
         (name, backend, site_url, drive_id, library, folder, vocab_name, vocab_mode,
-         vocab_version),
+         vocab_version, tags or None, over_budget_policy),
     ).fetchone()
     conn.commit()
     return row[0]
@@ -1366,7 +1420,7 @@ def sharepoint_sources(conn) -> list[dict]:
     rows = conn.execute(
         "SELECT id, name, backend, site_url, drive_id, library, folder, enabled, "
         "last_sync, last_status, subscription_id, subscription_expires, "
-        "vocab_name, vocab_mode, vocab_version "
+        "vocab_name, vocab_mode, vocab_version, business_areas, over_budget_policy "
         "FROM pro_sharepoint_sources ORDER BY name"
     ).fetchall()
     return [{"id": i, "name": n, "backend": b, "site_url": u, "drive_id": d,
@@ -1374,5 +1428,6 @@ def sharepoint_sources(conn) -> list[dict]:
              "last_sync": ls.isoformat() if ls else None, "last_status": st,
              "subscription_id": sub,
              "subscription_expires": se.isoformat() if se else None,
-             "vocab_name": vn, "vocab_mode": vm, "vocab_version": vv}
-            for i, n, b, u, d, lib, f, en, ls, st, sub, se, vn, vm, vv in rows]
+             "vocab_name": vn, "vocab_mode": vm, "vocab_version": vv,
+             "business_areas": ba or [], "over_budget_policy": obp}
+            for i, n, b, u, d, lib, f, en, ls, st, sub, se, vn, vm, vv, ba, obp in rows]

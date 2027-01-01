@@ -479,6 +479,20 @@
         <div id="coverage-card"><div class="stage">loading…</div></div>
       </div>
     </div>
+    <div class="tablewrap" style="margin-top:16px">
+      <div class="controls">
+        <span class="stage" style="font-weight:600">Business areas — token spend vs budget (current period)</span>
+        <span class="pager"><button id="areas-export" class="act run">Export CSV</button></span>
+      </div>
+      <div id="area-cards" style="padding:8px 14px"></div>
+      <table>
+        <caption>Spend history per area — tokens by period boundary</caption>
+        <thead><tr><th>Area</th><th>Period start</th><th>Tokens</th><th>Docs</th><th>Budget</th><th>State</th></tr></thead>
+        <tbody id="area-rows"></tbody>
+      </table>
+      <div class="empty" id="area-empty">No business areas defined — an admin can create them on the Admin page.</div>
+      <div class="stage" id="area-unattributed" style="padding:8px 14px"></div>
+    </div>
   </div>
 
   <div class="tablewrap page" data-page="accuracy" style="margin-top:16px">
@@ -806,6 +820,30 @@
       <button class="btn-primary" id="cfg-save" style="margin-top:12px">Save configuration</button>
       <div class="up-result" id="cfg-result" hidden></div>
     </div>
+    <div class="tablewrap" style="margin-top:16px">
+      <h3 style="margin:0 0 8px">Business areas — cost attribution &amp; token budgets</h3>
+      <p class="hint">Tag every data source with one or more areas (equal cost split). Budgets run on calendar
+        periods; each source chooses <b>stop</b> (hold new documents at 100%) or <b>warn</b>. Warnings fire at the
+        threshold below. Saving an existing name updates it.</p>
+      <div class="up-grid">
+        <div class="field"><label for="area-name">Area name</label>
+          <input type="text" id="area-name" placeholder="e.g. Cardiology"></div>
+        <div class="field"><label for="area-budget">Token budget per period (blank = no cap)</label>
+          <input type="number" id="area-budget" min="0" placeholder="e.g. 50000000"></div>
+        <div class="field"><label for="area-period">Budget period</label>
+          <select id="area-period"><option value="monthly">monthly</option><option value="weekly">weekly</option><option value="daily">daily</option></select></div>
+        <div class="field"><label for="area-warn">Warning threshold (% of budget)</label>
+          <input type="number" id="area-warn" min="1" max="100" value="80"></div>
+      </div>
+      <button class="btn-primary" id="area-save" style="margin-top:12px">Save area</button>
+      <div class="up-result" id="area-result" hidden></div>
+      <table style="margin-top:12px">
+        <thead><tr><th>Area</th><th>Budget</th><th>Period</th><th>Warn %</th>
+          <th>Spent (current period)</th><th>State</th><th>Action</th></tr></thead>
+        <tbody id="admin-area-rows"></tbody>
+      </table>
+      <div class="empty" id="admin-area-empty">No business areas yet.</div>
+    </div>
   </div>
 
   <div class="page" data-page="upload" style="margin-top:16px">
@@ -820,6 +858,10 @@
         </div>
         <div class="field"><label for="up-model">Model for this run</label>
           <select id="up-model"><option value="">default (admin config)</option></select></div>
+        <div class="field"><label for="up-areas">Business areas (ctrl-click for multiple)</label>
+          <select id="up-areas" multiple size="3"></select></div>
+        <div class="field"><label for="up-policy">When a tagged area is over budget</label>
+          <select id="up-policy"><option value="stop">stop — hold new documents</option><option value="warn">warn — keep ingesting</option></select></div>
         <button class="btn-primary" id="up-btn" disabled>Upload &amp; enqueue</button>
         <div id="up-result"></div>
       </div>
@@ -836,6 +878,10 @@
         </div>
         <div class="field"><label for="folder-model">Model for this job</label>
           <select id="folder-model"><option value="">default (admin config)</option></select></div>
+        <div class="field"><label for="folder-areas">Business areas (ctrl-click for multiple)</label>
+          <select id="folder-areas" multiple size="3"></select></div>
+        <div class="field"><label for="folder-policy">When a tagged area is over budget</label>
+          <select id="folder-policy"><option value="stop">stop — hold new documents</option><option value="warn">warn — keep ingesting</option></select></div>
         <button class="btn-primary" id="folder-btn">Enqueue folder</button>
         <div id="folder-result"></div>
       </div>
@@ -861,6 +907,10 @@
           <div class="field"><label for="sp-site">Site URL</label><input type="text" id="sp-site" placeholder="https://contoso.sharepoint.com/sites/policy"></div>
           <div class="field"><label for="sp-library">Drive ID / library</label><input type="text" id="sp-library" placeholder="Documents (or Graph drive id)"></div>
           <div class="field"><label for="sp-folder">Folder (optional)</label><input type="text" id="sp-folder" placeholder="Policies/2026"></div>
+          <div class="field"><label for="sp-areas">Business areas (ctrl-click for multiple)</label>
+            <select id="sp-areas" multiple size="3"></select></div>
+          <div class="field"><label for="sp-policy">When a tagged area is over budget</label>
+            <select id="sp-policy"><option value="stop">stop — hold new documents</option><option value="warn">warn — keep ingesting</option></select></div>
         </div>
         <button class="btn-primary" id="sp-add" data-perm="pipeline">Add source</button>
         <div id="sp-result"></div>
@@ -2319,6 +2369,117 @@ $("profiles-explore").addEventListener("click", async () => {
   b.disabled = false; b.textContent = "Run trials";
 });
 
+// ---- business areas: cost attribution + token budgets ----
+const selectedAreas = (id) => Array.from($(id).selectedOptions).map((o) => o.value);
+const areaBadge = (state) => "<span class='badge " +
+  (state === "exceeded" ? "failed" : state === "warning" ? "running" : "done") + "'>" +
+  esc(state) + "</span>";
+
+function fillAreaSelects(areas) {
+  const opts = areas.map((a) => "<option value='" + esc(a.name) + "'>" + esc(a.name) + "</option>").join("");
+  for (const id of ["up-areas", "folder-areas", "sp-areas"]) {
+    const sel = $(id), cur = selectedAreas(id);
+    sel.innerHTML = opts;
+    for (const o of sel.options) o.selected = cur.includes(o.value);
+  }
+}
+
+function renderAreaCards(areas) {
+  $("area-cards").innerHTML = areas.map((a) => {
+    const budget = a.budget_tokens ? fmtN(a.budget_tokens) : "no cap";
+    const pct = a.pct != null ? Math.min(100, a.pct) : 0;
+    const color = a.state === "exceeded" ? "var(--bad)" : a.state === "warning" ? "var(--warn)" : "var(--ok)";
+    return "<div style='margin:6px 0'>" +
+      "<div class='stage' style='display:flex;gap:8px;align-items:center'>" +
+      "<b>" + esc(a.name) + "</b> " + areaBadge(a.state) +
+      "<span style='margin-left:auto'>" + fmtN(a.tokens) + " / " + budget + " tokens" +
+      (a.pct != null ? " (" + a.pct + "%)" : "") + " · " + esc(a.budget_period) +
+      " from " + esc(a.period_start) + " · " + a.docs + " docs</span></div>" +
+      "<div style='height:6px;background:var(--line);border-radius:3px;margin-top:3px'>" +
+      "<div style='height:6px;border-radius:3px;width:" + pct + "%;background:" + color + "'></div></div></div>";
+  }).join("");
+}
+
+async function pollAreas() {
+  try {
+    const r = await fetch("/areas/usage?periods=6");
+    if (!r.ok) return;
+    const data = await r.json();
+    const areas = data.areas || [];
+    fillAreaSelects(areas);
+    $("area-empty").hidden = areas.length > 0;
+    renderAreaCards(areas);
+    const tb = $("area-rows");
+    tb.innerHTML = "";
+    for (const a of areas) {
+      for (const h of a.history) {
+        const tr = document.createElement("tr");
+        tr.innerHTML = "<td><div class='doc'>" + esc(a.name) + "</div></td>" +
+          "<td class='time'>" + esc(h.period_start) + "</td>" +
+          "<td class='facts'>" + fmtN(h.tokens) + "</td>" +
+          "<td class='facts'>" + h.docs + "</td>" +
+          "<td class='time'>" + (a.budget_tokens ? fmtN(a.budget_tokens) : "—") + "</td>" +
+          "<td>" + areaBadge(a.state) + "</td>";
+        tb.appendChild(tr);
+      }
+    }
+    $("area-unattributed").textContent = "Unattributed (untagged sources, last 30 days): " +
+      fmtN(data.unattributed_tokens_30d || 0) + " tokens";
+  } catch (_) { /* best-effort */ }
+}
+
+async function pollAdminAreas() {
+  try {
+    const r = await fetch("/areas");
+    if (!r.ok) return;
+    const areas = await r.json();
+    const tb = $("admin-area-rows");
+    tb.innerHTML = "";
+    $("admin-area-empty").hidden = areas.length > 0;
+    for (const a of areas) {
+      const tr = document.createElement("tr");
+      tr.innerHTML = "<td><div class='doc'>" + esc(a.name) + "</div></td>" +
+        "<td class='time'>" + (a.budget_tokens ? fmtN(a.budget_tokens) : "no cap") + "</td>" +
+        "<td class='time'>" + esc(a.budget_period) + "</td>" +
+        "<td class='time'>" + a.warn_pct + "%</td>" +
+        "<td class='facts'>" + fmtN(a.tokens) + (a.pct != null ? " (" + a.pct + "%)" : "") + "</td>" +
+        "<td>" + areaBadge(a.state) + "</td>" +
+        "<td><button class='act' data-aedit='" + esc(a.name) + "'>edit</button></td>";
+      tb.appendChild(tr);
+    }
+    tb.querySelectorAll("[data-aedit]").forEach((b) => b.addEventListener("click", () => {
+      const a = areas.find((x) => x.name === b.dataset.aedit);
+      if (!a) return;
+      $("area-name").value = a.name;
+      $("area-budget").value = a.budget_tokens != null ? a.budget_tokens : "";
+      $("area-period").value = a.budget_period;
+      $("area-warn").value = a.warn_pct;
+    }));
+  } catch (_) { /* best-effort */ }
+}
+
+$("area-save").addEventListener("click", async () => {
+  const res = $("area-result");
+  res.hidden = false; res.className = "up-result"; res.textContent = "Saving…";
+  const name = $("area-name").value.trim();
+  if (!name) { res.className = "up-result err"; res.textContent = "Area name is required."; return; }
+  const budget = $("area-budget").value === "" ? null : Number($("area-budget").value);
+  try {
+    const r = await fetch("/admin/areas", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, budget_tokens: budget,
+        budget_period: $("area-period").value, warn_pct: Number($("area-warn").value) || 80 }) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.detail || r.status);
+    res.textContent = "Saved area '" + j.name + "'.";
+    $("area-name").value = ""; $("area-budget").value = "";
+    pollAdminAreas(); pollAreas();
+  } catch (e) { res.className = "up-result err"; res.textContent = "Save failed: " + e.message; }
+});
+$("areas-export").addEventListener("click", () => {
+  window.location.href = "/areas/usage?periods=12&format=csv";
+});
+
 // ---- interactive knowledge graph (self-contained force layout) ----
 const SVGNS = "http://www.w3.org/2000/svg";
 const TYPE_COLORS = { Person: "#2563eb", Organisation: "#7c3aed", Policy: "#0891b2",
@@ -2522,12 +2683,13 @@ function showPage(name) {
   $("topbar-title").textContent = t;
   $("topbar-sub").textContent = d;
   if (name === "graph" && !gNodes.length) loadGraph(null);
-  if (name === "reports") pollReports();
+  if (name === "reports") { pollReports(); pollAreas(); }
   if (name === "vocab") pollVocab();
-  if (name === "admin") { pollAdmin(); pollAdminConfig(); }
+  if (name === "admin") { pollAdmin(); pollAdminConfig(); pollAdminAreas(); }
   if (name === "upload") {
     pollUploadQueue(); pollSharePoint();
     fetch("/models").then((r) => r.ok ? r.json() : []).then(fillModelSelects).catch(() => {});
+    fetch("/areas").then((r) => r.ok ? r.json() : []).then(fillAreaSelects).catch(() => {});
   }
 }
 document.querySelectorAll("#sidebar a.nav").forEach((a) => {
@@ -2783,6 +2945,8 @@ $("up-btn").addEventListener("click", async () => {
   fd.append("label", "browser upload");
   fd.append("force", $("up-force").checked ? "true" : "false");
   fd.append("model", $("up-model").value);
+  fd.append("areas", JSON.stringify(selectedAreas("up-areas")));
+  fd.append("over_budget_policy", $("up-policy").value);
   try {
     const r = await fetch("/upload", { method: "POST", body: fd });
     const j = await r.json();
@@ -2804,7 +2968,9 @@ $("folder-btn").addEventListener("click", async () => {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ paths: [path], recursive: $("folder-recursive").checked,
                              force: $("folder-force").checked,
-                             model: $("folder-model").value || null }),
+                             model: $("folder-model").value || null,
+                             areas: selectedAreas("folder-areas"),
+                             over_budget_policy: $("folder-policy").value }),
     });
     const j = await r.json();
     if (!r.ok) throw new Error(j.detail || "enqueue failed");
@@ -2819,7 +2985,8 @@ async function pollUploadQueue() {
   try {
     const r = await fetch("/queue/stats"); if (!r.ok) return;
     const s = await r.json(); const q = s.queue || {};
-    $("u-queued").textContent = q.queued || 0;
+    $("u-queued").textContent = (q.queued || 0) +
+      (s.held_over_budget ? " (" + s.held_over_budget + " held: area over budget)" : "");
     $("u-claimed").textContent = q.claimed || 0;
     $("u-done").textContent = q.done || 0;
     $("u-dead").textContent = q.dead || 0;
@@ -2874,7 +3041,8 @@ $("sp-add").addEventListener("click", async () => {
   const res = $("sp-result");
   const body = { name: $("sp-name").value.trim(), backend: $("sp-backend").value,
     site_url: $("sp-site").value.trim(), library: $("sp-library").value.trim(),
-    folder: $("sp-folder").value.trim() };
+    folder: $("sp-folder").value.trim(), areas: selectedAreas("sp-areas"),
+    over_budget_policy: $("sp-policy").value };
   if (!body.name || !body.site_url) { res.className = "up-result err";
     res.textContent = "Name and site URL are required."; return; }
   if (body.backend === "online") { body.drive_id = body.library; body.library = ""; }
@@ -3171,6 +3339,8 @@ $("cfg-save").addEventListener("click", async () => {
   setInterval(pollDailyStrip, 30000);
   pollReports();
   setInterval(pollReports, 60000);
+  pollAreas();
+  setInterval(pollAreas, 30000);
   setMonitor(monitorOpen);
   showPage(session.role === "management" ? "reports" : "overview");
 })();

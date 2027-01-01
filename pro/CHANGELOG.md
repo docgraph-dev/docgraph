@@ -495,5 +495,21 @@
   {id}/pin} (reads all roles, writes admin); dashboard Accuracy & Learning panel with
   pin/unpin, Learn profiles, Run trials and the trial-verdict history. Every change
   audited; fact rows never mutated.
+- **Business areas: per-source cost attribution + token budgets.** Area registry
+  (`pro_business_areas`) with per-area token budget on a configurable calendar period
+  (monthly/weekly/daily, default monthly) and warn threshold (default 80%). Every data
+  source — SharePoint sources, enqueue batches, uploads, direct ingests — is tagged with
+  one or more areas (required once any area exists; legacy untagged cost reports as
+  'unattributed'); tags flow queue → worker → documents. Token cost splits **evenly**
+  across tags into an incremental per-period ledger (`pro_area_spend`) updated at
+  cost-flush time, so budget checks are O(areas) at 18M-document scale. Audited
+  once-per-period warning/exceeded alerts (`pro_area_alerts`). **Enforcement is
+  per-source configurable**: 'stop' (default) holds the source's queued documents at
+  claim time while a tagged area is over budget (in-flight docs finish; auto-resume on
+  period roll or budget raise; untagged rows never held), 'warn' keeps ingesting; direct
+  ingests refused with 409. CLI area-add/-list/-usage + --area/--over-budget on
+  ingest/enqueue/sharepoint-add; REST /areas, /areas/usage (CSV export), /admin/areas;
+  dashboard Reports spend-vs-budget meters + history, Admin area management, area
+  multi-selects + policy on all upload/enqueue/SharePoint forms, held-count in queue panel.
 - Tests: 9 pure unit + Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.

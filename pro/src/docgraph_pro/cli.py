@@ -61,6 +61,8 @@ def ingest(
     vocab: Optional[str] = typer.Option(None, "--vocab", help="Bind a controlled vocabulary by name"),
     vocab_mode: Optional[str] = typer.Option(None, "--vocab-mode", help="open | closed"),
     model: Optional[str] = typer.Option(None, "--model", help="Model override for this run (registry id or model id)"),
+    area: Optional[list[str]] = typer.Option(None, "--area", help="Business-area tag (repeatable)"),
+    over_budget: str = typer.Option("stop", "--over-budget", help="stop | warn when an area is over budget"),
     as_json: bool = typer.Option(False, "--json"),
 ):
     """Parallel, incremental ingestion with cached embeddings (regex tier first)."""
@@ -82,7 +84,8 @@ def ingest(
 
         reports = ingest_paths(paths, settings, force=force, recursive=recursive,
                                progress=cb, events=events,
-                               vocab_name=vocab, vocab_mode=vocab_mode, model_override=model)
+                               vocab_name=vocab, vocab_mode=vocab_mode, model_override=model,
+                               areas=area, over_budget_policy=over_budget)
     if as_json:
         print(jsonlib.dumps({"run_id": events.run_id,
                              "reports": [vars(r) for r in reports]}, indent=2, default=str))
@@ -406,13 +409,15 @@ def enqueue(
     vocab: Optional[str] = typer.Option(None, "--vocab", help="Bind a controlled vocabulary by name"),
     vocab_mode: Optional[str] = typer.Option(None, "--vocab-mode", help="open | closed"),
     model: Optional[str] = typer.Option(None, "--model", help="Model override for this job"),
+    area: Optional[list[str]] = typer.Option(None, "--area", help="Business-area tag (repeatable)"),
+    over_budget: str = typer.Option("stop", "--over-budget", help="stop | warn when an area is over budget"),
 ):
     """Fast scan into the durable work queue (no LLM); workers do the extraction."""
     from .queue import enqueue as enq
 
     r = enq(paths, _settings(ctx), recursive=recursive, force=force,
             label=label, priority=priority, vocab_name=vocab, vocab_mode=vocab_mode,
-            model_override=model)
+            model_override=model, areas=area, over_budget_policy=over_budget)
     print(f"[bold]job {r['job_id']}[/]: {r['enqueued']} queued "
           f"({r['duplicates']} duplicate, {r['already_ingested']} already ingested, "
           f"{r['scanned']} scanned)")
@@ -1206,6 +1211,58 @@ def profile_trials(ctx: typer.Context,
     print(f"{len(rows)} trial(s)")
 
 
+@app.command(name="area-add")
+def area_add(ctx: typer.Context, name: str = typer.Argument(...),
+             budget: Optional[int] = typer.Option(None, "--budget", help="Token budget per period (omit = no cap)"),
+             period: str = typer.Option("monthly", "--period", help="monthly | weekly | daily"),
+             warn_pct: int = typer.Option(80, "--warn-pct", help="Warning threshold (% of budget)"),
+             description: str = typer.Option("", "--description")):
+    """Create or update a business area (cost attribution + token budget)."""
+    from . import areas, db
+
+    with db.connection(_settings(ctx)) as conn:
+        r = areas.create_area(conn, name, budget_tokens=budget, period=period,
+                              warn_pct=warn_pct, description=description, actor="cli")
+    cap = f"{r['budget_tokens']:,} tokens/{r['budget_period']}" if r["budget_tokens"] else "no cap"
+    print(f"area '{r['name']}' (#{r['id']}): {cap}, warn at {r['warn_pct']}%")
+
+
+@app.command(name="area-list")
+def area_list(ctx: typer.Context, as_json: bool = typer.Option(False, "--json")):
+    """Business areas with current-period spend vs budget."""
+    from . import areas, db
+
+    with db.connection(_settings(ctx)) as conn:
+        rows = areas.list_areas(conn)
+    if as_json:
+        print(jsonlib.dumps(rows, indent=2))
+        return
+    for a in rows:
+        cap = f"{a['budget_tokens']:,}" if a["budget_tokens"] else "no cap"
+        pct = f" ({a['pct']}%)" if a["pct"] is not None else ""
+        print(f"#{a['id']} {a['name']}: {a['tokens']:,} / {cap} tokens{pct} "
+              f"[{a['state']}] {a['budget_period']} from {a['period_start']}, {a['docs']} docs")
+    print(f"{len(rows)} area(s)")
+
+
+@app.command(name="area-usage")
+def area_usage(ctx: typer.Context,
+               periods: int = typer.Option(6, "--periods", help="Period boundaries of history"),
+               as_json: bool = typer.Option(False, "--json")):
+    """Per-area token spend history + unattributed (untagged) cost."""
+    from . import areas, db
+
+    with db.connection(_settings(ctx)) as conn:
+        data = areas.area_usage(conn, periods=periods)
+    if as_json:
+        print(jsonlib.dumps(data, indent=2))
+        return
+    for a in data["areas"]:
+        hist = " · ".join(f"{h['period_start']}: {h['tokens']:,}" for h in a["history"])
+        print(f"{a['name']} [{a['state']}]: {hist}")
+    print(f"unattributed (last 30 days): {data['unattributed_tokens_30d']:,} tokens")
+
+
 @app.command(name="sharepoint-add")
 def sharepoint_add(ctx: typer.Context, name: str = typer.Option(..., "--name"),
                    site_url: str = typer.Option(..., "--site-url"),
@@ -1214,14 +1271,17 @@ def sharepoint_add(ctx: typer.Context, name: str = typer.Option(..., "--name"),
                    library: str = typer.Option("", "--library"),
                    folder: str = typer.Option("", "--folder"),
                    vocab: str = typer.Option("", "--vocab", help="Bind a controlled vocabulary"),
-                   vocab_mode: str = typer.Option("", "--vocab-mode", help="open | closed")):
+                   vocab_mode: str = typer.Option("", "--vocab-mode", help="open | closed"),
+                   area: Optional[list[str]] = typer.Option(None, "--area", help="Business-area tag (repeatable)"),
+                   over_budget: str = typer.Option("stop", "--over-budget", help="stop | warn when an area is over budget")):
     """Register a SharePoint source (site/library/folder). Credentials come from
     DOCGRAPH_SP_TENANT_ID / CLIENT_ID / CLIENT_SECRET (or DOCGRAPH_SP_TOKEN)."""
     from . import db
 
     with db.connection(_settings(ctx)) as conn:
         sid = db.add_sharepoint_source(conn, name, backend, site_url, drive_id, library,
-                                       folder, vocab, vocab_mode)
+                                       folder, vocab, vocab_mode, areas=area,
+                                       over_budget_policy=over_budget)
     print(f"registered SharePoint source '{name}' (#{sid}, {backend})")
 
 

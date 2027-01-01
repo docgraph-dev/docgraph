@@ -66,7 +66,12 @@ def run_worker(
                                     model, processed, failed)
                     last_beat[0] = time.perf_counter()
 
-            items = queue.claim_batch(conn, worker_id, eff_batch)
+            # business-area budgets: 'stop' sources whose area is over budget
+            # are held at claim time (cheap ledger read, once per batch)
+            from . import areas
+
+            items = queue.claim_batch(conn, worker_id, eff_batch,
+                                      held_areas=areas.exceeded_areas(conn))
             if not items:
                 idle += 1
                 if once or (idle_exit and idle >= idle_exit):
@@ -101,7 +106,7 @@ def _run_batch(conn, items, settings, predicates, worker_id, log, note=None):
     path_job: dict[str, str] = {}
     for (qid, job_id, path, sha, doc_id, complexity, attempts, max_attempts,
          force, source_uri, source_mod, vocab_name, vocab_mode, vocab_ver,
-         model_override) in items:
+         model_override, business_areas, over_budget_policy) in items:
         emitters.setdefault(job_id, EventEmitter(settings, job_id))
         if doc_id:
             doc_job[doc_id] = job_id
@@ -131,7 +136,7 @@ def _run_batch(conn, items, settings, predicates, worker_id, log, note=None):
         for item in items:
             (qid, job_id, path, sha, doc_id, complexity, attempts, max_attempts,
              force, source_uri, source_mod, vocab_name, vocab_mode, vocab_ver,
-             model_override) = item
+             model_override, business_areas, over_budget_policy) = item
             t0 = time.perf_counter()
             try:
                 md, got_sha = futs[qid].result()
@@ -160,7 +165,7 @@ def _run_batch(conn, items, settings, predicates, worker_id, log, note=None):
         from . import vocab
 
         source_info = {
-            it[4]: (it[9], it[10], it[11], it[12], it[13]) for it in items if it[4]
+            it[4]: (it[9], it[10], it[11], it[12], it[13], it[15]) for it in items if it[4]
         }
         reports = _process_batch(
             conn, pending, settings, emb, llm, predicates,

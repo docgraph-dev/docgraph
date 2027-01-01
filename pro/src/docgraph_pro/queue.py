@@ -50,21 +50,31 @@ def enqueue(
     vocab_mode: str | None = None,
     vocab_version: int | None = None,
     model_override: str | None = None,
+    areas: list[str] | None = None,
+    over_budget_policy: str = "stop",
 ) -> dict:
     """Queue files for ingestion. Every file gets a stable source identity
     (source_uris override, else the normalized path) so a later content change
     at the same source ingests as a linked VERSION, not an unrelated document.
     source_modified maps path -> remote modification time (ISO), used as the
-    default valid_from when the document has no explicit effective date."""
+    default valid_from when the document has no explicit effective date.
+    areas tags the batch with business areas for cost attribution (required
+    once any area exists); over_budget_policy ('stop'|'warn') decides whether
+    an over-budget area holds this source's documents at claim time."""
+    from . import areas as areas_mod
+
+    if over_budget_policy not in areas_mod.POLICIES:
+        raise SystemExit(f"over_budget_policy must be one of {areas_mod.POLICIES}")
     files = collect_paths(paths, recursive)
     job_id = uuid.uuid4().hex[:12]
     events = EventEmitter(settings, job_id)
     inserted, dupes, known = 0, 0, 0
     queued_paths: list[str] = []
     with db.connection(settings) as conn:
+        tags = areas_mod.validate_tags(conn, areas)
         conn.execute(
-            "INSERT INTO pro_jobs(id, label, total) VALUES (%s,%s,0)",
-            (job_id, label or ", ".join(paths)[:200]),
+            "INSERT INTO pro_jobs(id, label, business_areas, total) VALUES (%s,%s,%s,0)",
+            (job_id, label or ", ".join(paths)[:200], tags or None),
         )
         # chunked bulk inserts: one round-trip per 500 files instead of per file
         # (18M-document backfill); force re-enqueue revives done/dead rows, a row
@@ -99,8 +109,8 @@ def enqueue(
             rows = conn.execute(
                 "INSERT INTO pro_queue(job_id, path, sha256, doc_id, complexity, priority, "
                 "force, source_uri, source_modified, vocab_name, vocab_mode, vocab_version, "
-                "model_override) "
-                "SELECT %s, p, s, d, c, %s, %s, u, m, %s, %s, %s, %s "
+                "model_override, business_areas, over_budget_policy) "
+                "SELECT %s, p, s, d, c, %s, %s, u, m, %s, %s, %s, %s, %s::text[], %s "
                 "FROM unnest(%s::text[], %s::text[], %s::text[], %s::text[], "
                 "%s::text[], %s::timestamptz[]) AS t(p, s, d, c, u, m) "
                 "ON CONFLICT (sha256) DO UPDATE SET "
@@ -108,11 +118,14 @@ def enqueue(
                 "source_uri=EXCLUDED.source_uri, source_modified=EXCLUDED.source_modified, "
                 "vocab_name=EXCLUDED.vocab_name, vocab_mode=EXCLUDED.vocab_mode, "
                 "vocab_version=EXCLUDED.vocab_version, model_override=EXCLUDED.model_override, "
+                "business_areas=EXCLUDED.business_areas, "
+                "over_budget_policy=EXCLUDED.over_budget_policy, "
                 "status='queued', attempts=0, retry_after=NULL, last_error=NULL, "
                 "claimed_by=NULL, claimed_at=NULL, finished_at=NULL "
                 "WHERE pro_queue.status <> 'claimed' AND EXCLUDED.force "
                 "RETURNING sha256",
                 (job_id, priority, force, vocab_name, vocab_mode, vocab_version, model_override,
+                 tags or None, over_budget_policy,
                  [m[0] for m in uniq], [m[1] for m in uniq],
                  [m[2] for m in uniq], [m[3] for m in uniq],
                  [m[4] for m in uniq], [m[5] for m in uniq]),
@@ -131,9 +144,21 @@ def enqueue(
             "already_ingested": known, "scanned": len(files)}
 
 
-def claim_batch(conn, worker_id: str, batch: int) -> list[tuple]:
+def claim_batch(conn, worker_id: str, batch: int,
+                held_areas: list[str] | None = None) -> list[tuple]:
+    """Claim a batch. Documents from 'stop' sources tagged with an over-budget
+    area are held (left queued) until the budget recovers or the period rolls."""
+    held = held_areas or []
+    # coalesce: NULL areas (untagged legacy rows) must never be held — NOT(NULL)
+    # is NULL and would silently filter them out of every claim
+    hold_filter = (
+        "AND NOT (coalesce(business_areas, '{}') && %s::text[] "
+        "AND over_budget_policy = 'stop')"
+        if held else ""
+    )
+    params = (worker_id, held, batch) if held else (worker_id, batch)
     rows = conn.execute(
-        """
+        f"""
         UPDATE pro_queue SET status = 'claimed', claimed_by = %s,
                claimed_at = now(), attempts = attempts + 1
         WHERE id IN (
@@ -143,6 +168,7 @@ def claim_batch(conn, worker_id: str, batch: int) -> list[tuple]:
                 (status = 'queued' AND (retry_after IS NULL OR retry_after <= now()))
                 OR (status = 'claimed' AND claimed_at < now() - interval '15 minutes')
               )
+              {hold_filter}
             ORDER BY priority DESC,
                      CASE complexity WHEN 'simple' THEN 0 WHEN 'standard' THEN 1 ELSE 2 END,
                      id
@@ -151,9 +177,9 @@ def claim_batch(conn, worker_id: str, batch: int) -> list[tuple]:
         )
         RETURNING id, job_id, path, sha256, doc_id, complexity, attempts, max_attempts,
                   force, source_uri, source_modified, vocab_name, vocab_mode, vocab_version,
-                  model_override
+                  model_override, business_areas, over_budget_policy
         """,
-        (worker_id, batch),
+        params,
     ).fetchall()
     conn.commit()
     return rows
@@ -235,10 +261,13 @@ def heartbeat(conn, worker_id: str, concurrency: int, model: str,
 
 
 def stats(settings: Settings) -> dict:
+    from . import areas
+
     with db.connection(settings) as conn:
         counts = dict(conn.execute(
             "SELECT status, count(*) FROM pro_queue GROUP BY status"
         ).fetchall())
+        held = areas.held_count(conn)
         throughput = conn.execute(
             "SELECT count(*) FROM pro_queue WHERE status='done' "
             "AND finished_at > now() - interval '60 seconds'"
@@ -259,6 +288,7 @@ def stats(settings: Settings) -> dict:
         ).fetchall()
     return {
         "queue": counts,
+        "held_over_budget": held,
         "done_per_min": throughput,
         "workers": [
             {"id": w, "last_beat": b.isoformat(), "concurrency": c, "model": m,

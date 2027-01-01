@@ -303,6 +303,8 @@ def ingest_paths(
     vocab_mode: str | None = None,
     vocab_version: int | None = None,
     model_override: str | None = None,
+    areas: list[str] | None = None,
+    over_budget_policy: str = "stop",
 ) -> list[IngestReport]:
     files = collect_paths(paths, recursive)
     reports: list[IngestReport] = []
@@ -349,6 +351,10 @@ def ingest_paths(
     )
 
     with db.connection(settings) as conn:
+        from . import areas as areas_mod
+
+        tags = areas_mod.validate_tags(conn, areas)
+        areas_mod.check_gate(conn, tags, over_budget_policy)
         pending: list[tuple[Path, str, str, str]] = []
         for i, p in enumerate(files, 1):
             note("parse", i, len(files))
@@ -390,7 +396,8 @@ def ingest_paths(
         ontology = vocab.merge_ontology(conn, Ontology.load())
         # stable source identity for direct ingests: the normalized file path,
         # so editing a file and re-ingesting creates a linked version
-        source_info = {d: (str(p).replace("\\", "/"), None, vocab_name, vocab_mode, vocab_version)
+        source_info = {d: (str(p).replace("\\", "/"), None, vocab_name, vocab_mode,
+                           vocab_version, tags or None)
                        for p, _, _, d in pending}
         reports.extend(
             _process_batch(conn, pending, settings, emb, llm, predicates, ontology,
@@ -682,13 +689,14 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
         emit("write", doc_id, str(p))
         try:
             # the only token-consuming call inside _write_doc is embedding
-            uri, smod, vname, vmode, vver = (source_info or {}).get(
-                doc_id, (None, None, None, None, None))
+            uri, smod, vname, vmode, vver, doc_areas = (source_info or {}).get(
+                doc_id, (None, None, None, None, None, None))
             with cost.attribute(doc_id, "embed"):
                 n, ent_new, confs, anchors = _write_doc(
                     conn, doc_id, sha, p, meta, xs, emb, settings, predicates, emit, md=md,
                     source_uri=uri, source_modified=smod,
-                    vocab_name=vname, vocab_mode=vmode, vocab_version=vver, ontology=ontology
+                    vocab_name=vname, vocab_mode=vmode, vocab_version=vver, ontology=ontology,
+                    business_areas=doc_areas
                 )
             ti = tier_info.get(doc_id, {})
             vvid = conn.execute(
@@ -776,7 +784,8 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
 
 def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emit=None, md=None,
                source_uri=None, source_modified=None,
-               vocab_name=None, vocab_mode=None, vocab_version=None, ontology=None):
+               vocab_name=None, vocab_mode=None, vocab_version=None, ontology=None,
+               business_areas=None):
     # Version lineage: same source + new content -> a new version whose facts
     # supersede the prior versions' matching facts. Re-ingesting identical
     # content (same doc_id) keeps its version; re-ingesting an OLD version never
@@ -838,8 +847,9 @@ def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emi
 
     conn.execute(
         "INSERT INTO pro_documents(id, sha256, path, title, doc_type, meta, "
-        "source_uri, version, source_modified, vocab_name, vocab_mode, vocab_version, format) "
-        "VALUES (%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s,%s,%s) "
+        "source_uri, version, source_modified, vocab_name, vocab_mode, vocab_version, format, "
+        "business_areas) "
+        "VALUES (%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s,%s,%s,%s) "
         "ON CONFLICT (id) DO UPDATE SET sha256=EXCLUDED.sha256, path=EXCLUDED.path, "
         "title=EXCLUDED.title, doc_type=EXCLUDED.doc_type, meta=EXCLUDED.meta, "
         "source_uri=COALESCE(EXCLUDED.source_uri, pro_documents.source_uri), "
@@ -847,10 +857,11 @@ def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emi
         "vocab_name=COALESCE(EXCLUDED.vocab_name, pro_documents.vocab_name), "
         "vocab_mode=COALESCE(EXCLUDED.vocab_mode, pro_documents.vocab_mode), "
         "vocab_version=COALESCE(EXCLUDED.vocab_version, pro_documents.vocab_version), "
-        "format=EXCLUDED.format",
+        "format=EXCLUDED.format, "
+        "business_areas=COALESCE(EXCLUDED.business_areas, pro_documents.business_areas)",
         (doc_id, sha, str(path), meta.title, meta.doc_type,
          json.dumps(meta.model_dump(mode="json")), source_uri, version, source_modified,
-         vocab_name, vocab_mode, vocab_id, profiles.file_format(path)),
+         vocab_name, vocab_mode, vocab_id, profiles.file_format(path), business_areas),
     )
     if prev_latest:
         conn.execute(

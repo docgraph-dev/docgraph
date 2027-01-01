@@ -163,6 +163,8 @@ class IngestBody(BaseModel):
     force: bool = False
     recursive: bool = False
     model: str | None = None
+    areas: list[str] | None = None
+    over_budget_policy: str = "stop"
 
 
 class PromoteBody(BaseModel):
@@ -490,11 +492,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/ingest")
     def ingest(body: IngestBody):
+        from . import areas as areas_mod
+
+        with conn() as c:
+            try:
+                tags = areas_mod.validate_tags(c, body.areas)
+                areas_mod.check_gate(c, tags, body.over_budget_policy)
+            except SystemExit as e:
+                raise HTTPException(409, str(e))
         emitter = EventEmitter(app.state.settings)
         reports = ingest_paths(
             body.paths, app.state.settings,
             force=body.force, recursive=body.recursive, embedder=app.state.embedder,
             events=emitter, model_override=body.model,
+            areas=tags, over_budget_policy=body.over_budget_policy,
         )
         return {"run_id": emitter.run_id, "reports": [vars(r) for r in reports]}
 
@@ -528,17 +539,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def enqueue(body: IngestBody, label: str | None = None, priority: int = 0):
         from . import queue
 
-        return queue.enqueue(
-            body.paths, app.state.settings, recursive=body.recursive,
-            force=body.force, label=label, priority=priority,
-            model_override=body.model,
-        )
+        try:
+            return queue.enqueue(
+                body.paths, app.state.settings, recursive=body.recursive,
+                force=body.force, label=label, priority=priority,
+                model_override=body.model,
+                areas=body.areas, over_budget_policy=body.over_budget_policy,
+            )
+        except SystemExit as e:
+            raise HTTPException(409 if "over budget" in str(e) else 400, str(e))
 
     @app.post("/upload")
     async def upload(files: list[UploadFile] = File(...),
                      relpaths: str = Form("[]"), label: str = Form(""),
                      force: bool = Form(False), vocab: str = Form(""),
-                     vocab_mode: str = Form(""), model: str = Form("")):
+                     vocab_mode: str = Form(""), model: str = Form(""),
+                     areas: str = Form("[]"), over_budget_policy: str = Form("stop")):
         """Browser folder upload: save files under the uploads dir (preserving
         relative paths), then enqueue them for the worker fleet."""
         from . import queue
@@ -568,10 +584,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(data)
             saved.append(str(dest))
-        result = queue.enqueue(saved, settings, recursive=False, force=force,
-                               label=label or "browser upload",
-                               vocab_name=vocab or None, vocab_mode=vocab_mode or None,
-                               model_override=model or None)
+        try:
+            area_tags = json.loads(areas) if areas else []
+        except json.JSONDecodeError:
+            area_tags = []
+        try:
+            result = queue.enqueue(saved, settings, recursive=False, force=force,
+                                   label=label or "browser upload",
+                                   vocab_name=vocab or None, vocab_mode=vocab_mode or None,
+                                   model_override=model or None,
+                                   areas=area_tags, over_budget_policy=over_budget_policy)
+        except SystemExit as e:
+            raise HTTPException(409 if "over budget" in str(e) else 400, str(e))
         return {"saved": len(saved), **result}
 
     async def _sync_sharepoint_source(name: str):
@@ -827,9 +851,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not all(body.get(k) for k in required):
             raise HTTPException(400, "name and site_url are required")
         with conn() as c:
-            sid = db.add_sharepoint_source(
-                c, body["name"], body.get("backend", "online"), body["site_url"],
-                body.get("drive_id", ""), body.get("library", ""), body.get("folder", ""))
+            try:
+                sid = db.add_sharepoint_source(
+                    c, body["name"], body.get("backend", "online"), body["site_url"],
+                    body.get("drive_id", ""), body.get("library", ""), body.get("folder", ""),
+                    vocab_name=body.get("vocab", ""), vocab_mode=body.get("vocab_mode", ""),
+                    areas=body.get("areas"),
+                    over_budget_policy=body.get("over_budget_policy", "stop"))
+            except SystemExit as e:
+                raise HTTPException(400, str(e))
         return {"id": sid, "name": body["name"]}
 
     @app.post("/sharepoint/sync")
@@ -848,9 +878,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if not targets:
                 raise HTTPException(404, "no matching enabled source")
             for s in targets:
-                cfg = sharepoint.SourceConfig(
-                    name=s["name"], backend=s["backend"], site_url=s["site_url"],
-                    drive_id=s["drive_id"], library=s["library"], folder=s["folder"], **creds)
+                cfg = sharepoint.cfg_from_row(s, creds)
                 results.append(sharepoint.sync_source(c, settings, cfg, full=full))
         return results
 
@@ -1160,6 +1188,50 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 auto_apply = True if auto_apply is None else auto_apply
             return profiles.explore(c, app.state.settings, budget_tokens=budget,
                                     auto_apply=auto_apply, actor="api")
+
+    @app.get("/areas")
+    def areas_list():
+        from . import areas
+
+        with conn() as c:
+            return areas.list_areas(c)
+
+    @app.get("/areas/usage")
+    def areas_usage(periods: int = 6, format: str = "json"):
+        import csv
+        import io
+
+        from . import areas
+
+        with conn() as c:
+            data = areas.area_usage(c, periods=periods)
+        if format == "csv":
+            buf = io.StringIO()
+            w = csv.writer(buf)
+            w.writerow(["area", "period_start", "tokens", "docs", "budget_tokens", "state"])
+            for a in data["areas"]:
+                for h in a["history"]:
+                    w.writerow([a["name"], h["period_start"], h["tokens"], h["docs"],
+                                a["budget_tokens"] or "", a["state"]])
+            w.writerow(["unattributed", "last 30 days", data["unattributed_tokens_30d"], "", "", ""])
+            return Response(buf.getvalue(), media_type="text/csv",
+                            headers={"Content-Disposition": "attachment; filename=area-usage.csv"})
+        return data
+
+    @app.post("/admin/areas")
+    def areas_set(body: dict):
+        from . import areas
+
+        with conn() as c:
+            try:
+                return areas.create_area(
+                    c, body.get("name", ""),
+                    budget_tokens=body.get("budget_tokens"),
+                    period=body.get("budget_period", "monthly"),
+                    warn_pct=int(body.get("warn_pct", 80)),
+                    description=body.get("description", ""), actor="api")
+            except SystemExit as e:
+                raise HTTPException(400, str(e))
 
     @app.post("/documents/{doc_id}/refine")
     async def doc_refine(doc_id: str, methods: str = "standard,fine,verify", min_votes: int = 2):
