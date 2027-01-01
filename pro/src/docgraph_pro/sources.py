@@ -344,18 +344,36 @@ def touch_run(conn, source_id: int | None, status: str) -> None:
 
 def run_due(conn, settings, now: datetime | None = None) -> list[dict]:
     """Run sources whose schedule is due (called by the watch loop each cycle).
-    Realtime folder sources run every cycle; SharePoint sources sync every cycle
-    via the watch loop itself, so only batch SharePoint schedules are handled
-    here. Upload batches have no path and are never scheduled."""
+    Realtime folder sources run every cycle; realtime SharePoint sources sync
+    every cycle via the watch loop itself, so only batch SharePoint schedules
+    are handled here. Upload batches have no path and are never scheduled.
+
+    HA-safe: due rows are CLAIMED with FOR UPDATE SKIP LOCKED and a lease on
+    next_run (realtime: +60s, batch: +10min) before running, so concurrent
+    scheduler replicas never double-trigger a source. A crashed run's lease
+    expires and the source becomes due again (at-least-once)."""
     from . import queue, sharepoint
 
     now = now or datetime.now(timezone.utc)
+    lease_rt = now + timedelta(seconds=60)
+    lease_batch = now + timedelta(minutes=10)
     rows = conn.execute(
-        f"SELECT {_SOURCE_COLS} FROM pro_data_sources "
-        "WHERE enabled AND kind IN ('folder', 'sharepoint') "
-        "AND (mode = 'realtime' OR (next_run IS NOT NULL AND next_run <= %s)) "
-        "ORDER BY name", (now,)
+        f"""
+        UPDATE pro_data_sources SET next_run = CASE
+            WHEN mode = 'realtime' THEN %s::timestamptz ELSE %s::timestamptz END
+        WHERE id IN (
+            SELECT id FROM pro_data_sources
+            WHERE enabled AND kind IN ('folder', 'sharepoint')
+              AND NOT (kind = 'sharepoint' AND mode = 'realtime')
+              AND (mode = 'realtime' OR (next_run IS NOT NULL AND next_run <= %s))
+            ORDER BY name
+            FOR UPDATE SKIP LOCKED
+        )
+        RETURNING {_SOURCE_COLS}
+        """,
+        (lease_rt, lease_batch, now),
     ).fetchall()
+    conn.commit()  # release row locks; the lease guards against re-claim
     ran = []
     for row in rows:
         s = _source_row(row)

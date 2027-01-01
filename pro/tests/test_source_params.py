@@ -120,6 +120,28 @@ def test_run_due_schedule_and_priority(conn, settings, tmp_path):
     assert prio == sources.REALTIME_PRIORITY
 
 
+def test_run_due_lease_prevents_double_trigger(conn, settings, tmp_path):
+    folder = tmp_path / "d"
+    folder.mkdir()
+    (folder / "a.md").write_text("Title: A\nBody.\n", encoding="utf-8")
+    sources.register(conn, "leased", kind="folder", path=str(folder),
+                     freq="interval", minutes=60)
+    conn.execute("UPDATE pro_data_sources SET next_run = now() - interval '1 minute'")
+    conn.commit()
+    first = sources.run_due(conn, settings)
+    assert len(first) == 1
+    assert sources.run_due(conn, settings) == []          # lease/next_run guards re-claim
+    # a failed run still holds its lease (no hot-loop retry; due again after 10 min)
+    sources.register(conn, "broken", kind="folder", path=str(tmp_path / "missing"),
+                     freq="interval", minutes=60)
+    conn.execute(
+        "UPDATE pro_data_sources SET next_run = now() - interval '1 minute' WHERE name='broken'")
+    conn.commit()
+    ran = sources.run_due(conn, settings)
+    assert any("error" in x["status"] for x in ran)
+    assert sources.run_due(conn, settings) == []
+
+
 def test_allowed_formats_filter(conn, settings, tmp_path):
     folder = tmp_path / "mixed"
     folder.mkdir()

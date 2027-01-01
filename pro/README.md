@@ -330,7 +330,13 @@ form or `source-add`):
 - **Schedule** — `manual` / every N `minutes` / `hourly` / `daily --at HH:MM` /
   `weekly --weekday 0..6 --at HH:MM`. The watch loop (`sharepoint-watch` service)
   runs due sources each cycle and advances `next_run`; SharePoint sources also
-  delta-sync every cycle as before.
+  delta-sync every cycle as before. Due sources are **claimed with a lease**
+  (`FOR UPDATE SKIP LOCKED` + `next_run` lease: realtime +60s, batch +10min), so
+  multiple scheduler replicas never double-trigger and a crashed run retries
+  after its lease expires. The `auto-improve` service runs the self-improvement
+  cycle hourly (feedback mining, routing, drift, adaptive profiles + exploration
+  trials); external orchestrators can instead set sources to `manual` and drive
+  `POST /sources/{id}/sync` / `pro source-sync` themselves.
 - **Retention** — `--retention N` days: the source's documents and their facts
   (vectors, reviews, corroboration, feedback, contradictions, metrics/usage) are
   pruned past the window — audited (`source_retention_prune`), other sources untouched.

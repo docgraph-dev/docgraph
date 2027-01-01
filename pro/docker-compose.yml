@@ -136,18 +136,46 @@ services:
     environment:
       DOCGRAPH_PRO_DSN: postgresql://docgraph:docgraph@db:5432/docgraph
       DOCGRAPH_PRO_UPLOAD_DIR: /data/uploads
+      # scheduled folder sources are scanned here: same path view as the workers
+      DOCGRAPH_PRO_PATH_MAP: benchmarks/corpus=/data/corpus
       DOCGRAPH_SP_TENANT_ID: ${DOCGRAPH_SP_TENANT_ID:-}
       DOCGRAPH_SP_CLIENT_ID: ${DOCGRAPH_SP_CLIENT_ID:-}
       DOCGRAPH_SP_CLIENT_SECRET: ${DOCGRAPH_SP_CLIENT_SECRET:-}
       DOCGRAPH_SP_TOKEN: ${DOCGRAPH_SP_TOKEN:-}
       DOCGRAPH_SP_WEBHOOK_URL: ${DOCGRAPH_SP_WEBHOOK_URL:-}
     volumes:
+      - ../benchmarks/corpus:/data/corpus:ro
       - uploads:/data/uploads
     depends_on:
       db:
         condition: service_healthy
     restart: unless-stopped
     command: ["docgraph-pro", "sharepoint-watch", "--interval", "60"]
+
+  # Autonomous self-improvement: hourly improve-cycle (feedback mining, routing,
+  # drift, adaptive run profiles + budget-capped exploration trials). Trials
+  # re-extract sample docs, so this service needs the workers' inference endpoint
+  # and corpus view. Safe to run alongside multiple workers (advisory-free:
+  # profile activation is last-writer-wins with audited supersession).
+  auto-improve:
+    image: docgraph-pro:latest
+    environment:
+      DOCGRAPH_PRO_DSN: postgresql://docgraph:docgraph@db:5432/docgraph
+      DOCGRAPH_BASE_URL: http://host.docker.internal:8002/v1
+      DOCGRAPH_MODEL: qwen2.5-3b
+      DOCGRAPH_API_KEY: EMPTY
+      DOCGRAPH_PRO_EMBED_PROVIDER: local
+      DOCGRAPH_PRO_PATH_MAP: benchmarks/corpus=/data/corpus
+      DOCGRAPH_PRO_UPLOAD_DIR: /data/uploads
+    volumes:
+      - ../benchmarks/corpus:/data/corpus:ro
+      - hf_cache:/root/.cache/huggingface
+      - uploads:/data/uploads
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+    command: ["docgraph-pro", "auto-improve", "--interval", "3600"]
 
 volumes:
   docgraph_pro_pg:

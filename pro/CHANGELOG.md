@@ -540,5 +540,15 @@
   --mode/--sensitive/--freq/--minutes/--at/--weekday/--retention/--owner/--format;
   REST /sources accepts the same; Data Engineering form + registry table show/edit
   all parameters (mode/sensitive badges, schedule + next run, owner, retention).
+- **HA-safe scheduler + continuous self-improvement service.** `sources.run_due`
+  now CLAIMS due sources with `FOR UPDATE SKIP LOCKED` and a lease on `next_run`
+  (realtime +60s, batch +10min) before running — concurrent scheduler replicas
+  never double-trigger; a crashed run's lease expires and the source becomes due
+  again (at-least-once). Realtime SharePoint sources are excluded from the claim
+  (the watch loop already syncs them every cycle). New `auto-improve` compose
+  service runs `improve-cycle` hourly (feedback mining, routing, drift, adaptive
+  profiles + budget-capped exploration trials) with the workers' inference
+  endpoint and corpus view; `sharepoint-watch` gains the corpus path map so
+  scheduled folder sources scan correctly from inside the container.
 - Tests: 9 pure unit + Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.
