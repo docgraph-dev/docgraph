@@ -622,13 +622,12 @@ def mine_proposals(conn, vocab_name: str | None = None, min_count: int = 3) -> i
                  json.dumps({"sample_evidence": (ev or "")[:300], "doc_type": dtype}), hits),
             )
             created += 1
-        # mislink detection: terms whose linked facts are predominantly rejected
+        # mislink detection: linked terms whose facts are predominantly rejected
         bad = conn.execute(
-            "SELECT f.subject, count(*) AS n, "
+            "SELECT l.term, count(*) AS n, "
             "count(*) FILTER (WHERE r.action = 'rejected') AS rej "
-            "FROM pro_facts f JOIN pro_reviews r ON r.fact_id = f.id "
-            "JOIN pro_documents d ON d.id = f.doc_id "
-            "WHERE d.vocab_version = %s GROUP BY f.subject "
+            "FROM pro_vocab_links l JOIN pro_reviews r ON r.fact_id = l.fact_id "
+            "WHERE l.vocab_id = %s GROUP BY l.term "
             "HAVING count(*) FILTER (WHERE r.action = 'rejected') >= 3 "
             "AND count(*) FILTER (WHERE r.action = 'rejected')::float / count(*) >= 0.5",
             (active["id"],),
@@ -842,11 +841,12 @@ def vocab_cache(conn, vocab_id: int) -> dict:
         return cached
     terms = {}
     aliases = {}
-    for tid, term, norm, alts, ty in conn.execute(
-        "SELECT id, term, norm_term, aliases, type FROM pro_vocab_terms WHERE vocab_id = %s",
+    for tid, term, norm, alts, ty, defn in conn.execute(
+        "SELECT id, term, norm_term, aliases, type, definition "
+        "FROM pro_vocab_terms WHERE vocab_id = %s",
         (vocab_id,),
     ).fetchall():
-        row = {"id": tid, "term": term, "type": ty}
+        row = {"id": tid, "term": term, "type": ty, "definition": defn}
         terms[norm] = row
         for a in alts or []:
             aliases.setdefault(norm_name(a), row)
@@ -867,8 +867,22 @@ def vocab_cache(conn, vocab_id: int) -> dict:
     return cached
 
 
-def link_term(conn, vocab_id: int, name: str, fuzzy_threshold: float = 0.85):
-    """(canonical, type, matched, via) — exact term, alias, then trigram fuzzy."""
+def _cosine(a, b) -> float:
+    dot = sum(x * y for x, y in zip(a, b))
+    na = sum(x * x for x in a) ** 0.5
+    nb = sum(y * y for y in b) ** 0.5
+    return dot / (na * nb) if na and nb else 0.0
+
+
+def link_term(conn, vocab_id: int, name: str, fuzzy_threshold: float = 0.85,
+              context: str | None = None, embedder=None,
+              emb_high: float = 0.80, emb_low: float = 0.55):
+    """(canonical, type, matched, via) — exact term/alias, unambiguous trigram,
+    then embedding disambiguation with ABSTENTION: when trigram candidates are
+    ambiguous, rank them by embedding similarity of the mention-in-context vs
+    term label+definition. Confident top -> link ('embedding'); middling ->
+    abstain (matched=False, via='abstain') so the surface goes to OOV/review
+    instead of being silently mislinked. Without an embedder, trigram-only."""
     c = vocab_cache(conn, vocab_id)
     n = norm_name(name)
     if not n:
@@ -876,14 +890,76 @@ def link_term(conn, vocab_id: int, name: str, fuzzy_threshold: float = 0.85):
     row = c["terms"].get(n) or c["aliases"].get(n)
     if row:
         return row["term"], row["type"], True, "exact"
-    r = conn.execute(
+    cands = conn.execute(
         "SELECT term, type, similarity(term, %s) AS sim FROM pro_vocab_terms "
-        "WHERE vocab_id = %s AND term %% %s ORDER BY sim DESC LIMIT 1",
+        "WHERE vocab_id = %s AND term %% %s ORDER BY sim DESC LIMIT 5",
         (name, vocab_id, name),
-    ).fetchone()
-    if r and r[2] >= fuzzy_threshold:
-        return r[0], r[1], True, "fuzzy"
+    ).fetchall()
+    if cands and cands[0][2] >= fuzzy_threshold and (
+            len(cands) == 1 or cands[0][2] - cands[1][2] >= 0.1):
+        return cands[0][0], cands[0][1], True, "fuzzy"
+    if embedder is not None and cands:
+        from .embeddings import embed_cached, text_sha
+
+        mention = f"{name}. {context}" if context else name
+        texts = [mention] + [
+            f"{t[0]}. {(c['terms'].get(norm_name(t[0]), {}).get('definition') or '')}".strip()
+            for t in cands
+        ]
+        vecs = embed_cached(conn, embedder, texts, 64)
+        mv = vecs[text_sha(mention)]
+        scores = [_cosine(mv, vecs[text_sha(t)]) for t in texts[1:]]
+        best_i = max(range(len(scores)), key=lambda i: scores[i])
+        if scores[best_i] >= emb_high:
+            return cands[best_i][0], cands[best_i][1], True, "embedding"
+        if scores[best_i] >= emb_low:
+            return name, "Concept", False, "abstain"
+    if cands and cands[0][2] >= fuzzy_threshold:
+        return cands[0][0], cands[0][1], True, "fuzzy"
     return name, "Concept", False, "none"
+
+
+def reference_context(conn, text: str, limit: int = 8) -> str | None:
+    """Compact reference knowledge for the extraction prompt: canonical names,
+    types and definitions of vocabulary terms mentioned in the text, plus
+    bounded 1-hop reference-graph relations. None when nothing matches."""
+    from . import reference
+
+    low = text.lower()
+    lines, seen = [], set()
+    for v in active_vocabularies(conn):
+        c = vocab_cache(conn, v["id"])
+        for norm, row in c["terms"].items():
+            if len(norm) >= 3 and norm in low and row["term"] not in seen:
+                seen.add(row["term"])
+                defn = (row.get("definition") or "")[:120]
+                lines.append(f"- {row['term']} ({row['type']})" + (f": {defn}" if defn else ""))
+            if len(lines) >= limit:
+                break
+        if len(lines) >= limit:
+            break
+    rels = []
+    for g in reference.list_graphs(conn):
+        if g["status"] != "active":
+            continue
+        for term in list(seen)[:limit]:
+            for t in (reference.entity_neighborhood(conn, g["name"], term) or [])[:3]:
+                rels.append(f"- {t['subject']} —{t['predicate']}→ {t['object']}")
+                if len(rels) >= limit:
+                    break
+            if len(rels) >= limit:
+                break
+        if len(rels) >= limit:
+            break
+    if not lines and not rels:
+        return None
+    out = ("Reference knowledge (use these canonical names and types when the "
+           "text refers to them):")
+    if lines:
+        out += "\n" + "\n".join(lines)
+    if rels:
+        out += "\nKnown relations:\n" + "\n".join(rels)
+    return out
 
 
 def merge_ontology(conn, ont):

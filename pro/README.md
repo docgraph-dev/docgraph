@@ -331,6 +331,36 @@ or SKOS/RDF Turtle (`prefLabel`/`altLabel`/`broader`/`definition`):
 - Browse: dashboard **Vocabularies & Graphs** page (upload cards, registries, term
   browser), `GET /vocabularies`, `GET /vocabularies/{name}/terms?q=`.
 
+**Production governance** — every load is validated (duplicate terms, alias collisions,
+hierarchy cycles, predicate conflicts) and change-classified against the active version.
+Hybrid activation: **additive** changes (new terms/aliases) auto-activate; **structural**
+changes (removals, renames, type/hierarchy/rule changes) stage for ontologist approval;
+errors reject the load. Approve/reject/rollback are append-only and audited.
+`pro vocab-impact <id>` shows affected documents, the estimated re-ingestion cost (from
+measured tokens/doc), and a dry-run relink sample before you approve. Canary: bind a
+staged version to a pilot source (`vocab_version`), compare quality with Wilson-bounded
+verdicts (`GET /vocabularies/{id}/canary`).
+
+**Self-correcting loop** — ingestion accumulates out-of-vocabulary surfaces and fuzzy-link
+evidence; `pro vocab-proposals --mine` turns them into reviewable proposals (novel surface
+→ new term, similar surface → alias, concentrated rejects on a linked term → mislink flag).
+Ontologists approve/reject in the dashboard or CLI; `pro vocab-apply <name>` builds a new
+version from approved proposals (additive → auto-activates). Applying a change to existing
+documents is orchestrated: linking-only changes use a cheap **append-only relink** pass
+(corrected copies with supersedes pointers, zero LLM cost); schema changes queue a
+**budgeted re-ingestion** — over budget stages for approval, never silently spent.
+`pro improve-cycle` mines proposals automatically and rolls back a degraded version once
+the evidence is sufficient (Wilson-gated, n≥20).
+
+**Advanced linking** — when trigram candidates are ambiguous, embedding disambiguation
+ranks them by mention-in-context vs term label+definition similarity: confident → link,
+middling → **abstain** to OOV/review instead of a silent mislink. Extraction prompts for
+vocabulary-bound documents receive bounded **reference knowledge** (canonical names,
+types, definitions, and 1-hop reference-graph relations for mentioned terms), and the
+verification judge sees the predicate vocabulary with domain→range so entailment is
+judged against the ontology's semantics. Every link is audited (`pro_vocab_links`:
+exact/alias/fuzzy/embedding) — the substrate for mislink detection.
+
 **Reference graphs** — import existing knowledge graphs into a **separate layer** that
 never mixes into extracted-fact search, reasoning, or corroboration:
 
@@ -666,10 +696,14 @@ FastAPI (`docgraph pro serve-api`), the same surface the dashboard uses.
 **Cost & reports** — `GET /usage?limit=` · `GET /metrics/daily?days=` ·
 `GET /metrics/daily/export?days=&format=csv|json` · `GET /metrics/coverage`
 
-**Vocabularies & reference graphs** — `POST /vocabularies` (multipart) · `GET /vocabularies` ·
-`GET /vocabularies/{name}/terms?q=` · `POST /reference/graphs` (multipart) ·
-`GET /reference/graphs` · `GET /reference/graphs/{name}/triples?q=` ·
-`GET /reference/graphs/{name}/entity/{term}`
+**Vocabularies & reference graphs** — `POST /vocabularies` (multipart) ·
+`GET /vocabularies?all=` · `GET /vocabularies/{name}/terms?q=` ·
+`GET /vocabularies/{id}/validation|diff|impact|canary` ·
+`POST /vocabularies/{id}/approve|reject|reingest` · `POST /vocabularies/rollback` ·
+`POST /vocabularies/mine` · `GET /vocabularies/proposals` ·
+`POST /vocabularies/proposals/{id}/approve|reject` · `POST /vocabularies/{name}/apply-proposals` ·
+`POST /reference/graphs` (multipart) · `GET /reference/graphs` ·
+`GET /reference/graphs/{name}/triples?q=` · `GET /reference/graphs/{name}/entity/{term}`
 
 **SharePoint** — `GET/POST /sharepoint/sources` · `POST /sharepoint/sync` ·
 `POST /sharepoint/notifications` (Graph webhook receiver, clientState-gated)
@@ -689,7 +723,7 @@ FastAPI (`docgraph pro serve-api`), the same surface the dashboard uses.
 | Query | `search` · `history` · `entities` · `analytics` · `export` · `versions` |
 | Governance | `correct` · `review` · `merge` · `aliases` · `alias-approve` · `alias-reject` |
 | Accuracy & cost | `evaluate` · `metrics` · `reprocessed` · `refine` · `usage` |
-| Vocabularies & graphs | `vocab-load` · `vocab-list` · `vocab-terms` · `graph-load` · `graph-list` · `graph-triples` |
+| Vocabularies & graphs | `vocab-load` · `vocab-list` · `vocab-terms` · `vocab-approve` · `vocab-reject` · `vocab-rollback` · `vocab-diff` · `vocab-impact` · `vocab-proposals` · `vocab-proposal-approve` · `vocab-proposal-reject` · `vocab-apply` · `vocab-relink` · `vocab-reingest` · `graph-load` · `graph-list` · `graph-triples` |
 | SharePoint | `sharepoint-add` · `sharepoint-sources` · `sharepoint-sync` · `sharepoint-watch` · `sharepoint-subscribe` |
 | Self-correction | `contradictions` · `feedback` |
 | Self-learning | `learn` · `export-training` |

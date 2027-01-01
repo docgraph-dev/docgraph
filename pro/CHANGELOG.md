@@ -401,5 +401,33 @@
   (+terms) and /reference/graphs (+triples, +entity neighborhood), dashboard
   **Vocabularies & Graphs** page (upload cards, registries, term/triple
   browsers). Examples in examples/vocabularies + examples/reference.
+- Advanced ontology-driven production program (three stages, user-approved):
+  **A — governance**: load-time validation (duplicate terms, alias collisions,
+  hierarchy cycles, predicate conflicts) gates activation; hybrid lifecycle
+  staged/active/superseded/rejected — additive changes auto-activate, structural
+  changes need ontologist approval, errors reject; approve/reject/rollback
+  (append-only); change-classified diffs (alias additions are additive); impact
+  analysis (affected docs, measured token estimate from cost attribution,
+  dry-run relink, budget gate); canary version binding end-to-end + Wilson-bounded
+  canary report. **B — self-correcting loop**: OOV + fuzzy-link signals
+  accumulated per document (`pro_vocab_oov`/`pro_vocab_proposals`); proposal
+  mining (novel surfaces → new terms, similar surfaces → aliases, concentrated
+  rejects on linked terms → mislink flags via `pro_vocab_links` audit);
+  ontologist approve/reject → apply builds a new version (additive auto-activates);
+  append-only relink pass (corrected copies + supersedes + vector copy, zero LLM
+  cost); orchestrated re-ingest (relink for linking-only changes, budgeted
+  re-extract for schema changes, over-budget staged for approval); per-document
+  metrics carry `vocab_id`; improve-cycle mines proposals and auto-rolls-back
+  degraded versions (Wilson-gated, n≥20). **C — advanced linking**: embedding
+  disambiguation with ABSTENTION (ambiguous trigram candidates ranked by
+  mention-in-context vs term label+definition embeddings; confident → link,
+  middling → abstain to OOV/review instead of silent mislink); bounded
+  reference-knowledge injection into extraction prompts (canonical names, types,
+  definitions + 1-hop reference-graph relations for mentioned terms);
+  ontology-grounded verification judge (predicate domain→range vocabulary in the
+  judge system prompt). CLI: vocab-approve/reject/rollback/diff/impact/proposals/
+  proposal-approve/proposal-reject/apply/relink/reingest; REST governance +
+  proposals + reingest endpoints; dashboard status badges, approve/reject, and
+  proposals panel.
 - Tests: 9 pure unit + Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.

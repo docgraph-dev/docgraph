@@ -429,6 +429,15 @@ CREATE TABLE IF NOT EXISTS pro_vocab_proposals (
     UNIQUE (vocab_name, kind, surface, target_term)
 );
 CREATE INDEX IF NOT EXISTS idx_vocab_proposals_pending ON pro_vocab_proposals (vocab_name, status);
+CREATE TABLE IF NOT EXISTS pro_vocab_links (
+    id BIGSERIAL PRIMARY KEY,
+    fact_id BIGINT NOT NULL,
+    vocab_id BIGINT NOT NULL,
+    term TEXT NOT NULL,
+    via TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_vocab_links_term ON pro_vocab_links (vocab_id, term);
 CREATE TABLE IF NOT EXISTS pro_vocab_terms (
     id BIGSERIAL PRIMARY KEY,
     vocab_id BIGINT NOT NULL REFERENCES pro_vocabularies(id),
@@ -867,7 +876,7 @@ def truncate_all(conn: Connection) -> None:
         "pro_negative_examples, pro_calibration_model, "
         "pro_sharepoint_sources, pro_daily_metrics, pro_vocab_terms, pro_vocab_predicates, "
         "pro_vocabularies, pro_vocab_validations, pro_vocab_oov, pro_vocab_proposals, "
-        "pro_reference_triples, pro_reference_graphs RESTART IDENTITY CASCADE"
+        "pro_vocab_links, pro_reference_triples, pro_reference_graphs RESTART IDENTITY CASCADE"
     )
     conn.commit()
     from . import analytics, vocab  # lazy: analytics imports db

@@ -49,6 +49,11 @@ def _judge(llm, ontology: Ontology, items: list[dict], batch: int = 8) -> dict[i
     """items: [{key, subject, predicate, object, evidence}]; returns key->verdict."""
     out: dict[int, dict] = {}
     schema = _judge_schema(ontology)
+    # ontology-grounded verification: the judge sees the predicate vocabulary
+    # with domain/range so entailment is judged against the ontology's semantics
+    pred_lines = [f"- {p}: {st} → {ot}"
+                  for p, (st, ot) in sorted(ontology.pred_types.items())][:60]
+    system = JUDGE_PROMPT + "\nPredicate vocabulary (domain → range):\n" + "\n".join(pred_lines)
     for i in range(0, len(items), batch):
         part = items[i : i + batch]
         lines = []
@@ -57,7 +62,7 @@ def _judge(llm, ontology: Ontology, items: list[dict], batch: int = 8) -> dict[i
                 f"{j}. {it['subject']} —{it['predicate']}→ {it['object']} "
                 f"| evidence: \"{it['evidence']}\""
             )
-        r = llm("\n".join(lines), schema, JUDGE_PROMPT)
+        r = llm("\n".join(lines), schema, system)
         for v in r.verdicts:
             if 0 <= v.index < len(part):
                 out[part[v.index]["idx"]] = {
@@ -126,6 +131,11 @@ def refine_document(
         emit("refine_start", doc_id, path, methods=list(methods), existing=len(existing))
 
     # 1) multi-method extraction
+    ref_ctx = None
+    if vname or vver:
+        from . import vocab as vocab_mod
+
+        ref_ctx = vocab_mod.reference_context(conn, md)
     union: dict[tuple, dict] = {}
     proposed_total = 0
     extraction_methods = [m for m in methods if m in ("standard", "fine")]
@@ -133,7 +143,8 @@ def refine_document(
         size = 6000 if method == "standard" else 3000
         with cost.attribute(doc_id, "refine_extract"):
             for ch in chunking.chunks(md, size=size):
-                x, nprop = _extract_chunk(llm, ch, doc_type or "document", ont)
+                x, nprop = _extract_chunk(llm, ch, doc_type or "document", ont,
+                                          ref_context=ref_ctx)
                 proposed_total += nprop
                 for r in x.relations:
                     key = triple_key(r.subject, r.predicate, r.object, ont)

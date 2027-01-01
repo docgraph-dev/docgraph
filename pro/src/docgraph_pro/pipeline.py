@@ -237,16 +237,16 @@ def _retry_llm(llm, text, schema, system):
 
 def _extract_chunk(llm, ch: str, doc_type: str, ontology: Ontology,
                    learned: dict | None = None, examples: list | None = None,
-                   negatives: list | None = None):
-    """Returns (extraction, proposed_count) — proposed is pre-gate, for metrics."""
+                   negatives: list | None = None, ref_context: str | None = None):
+    """Returns (extraction, proposed_count) — proposed is pre-gate, for metrics.
+    ref_context injects bounded vocabulary/reference-graph knowledge so the LLM
+    extracts consistent with the ontologists' canonical names and types."""
     from .learning import build_prompt
 
-    x = _retry_llm(
-        llm,
-        ch,
-        ontology.chunk_schema(),
-        build_prompt(doc_type, examples, negatives),
-    )
+    system = build_prompt(doc_type, examples, negatives)
+    if ref_context:
+        system += "\n\n" + ref_context
+    x = _retry_llm(llm, ch, ontology.chunk_schema(), system)
     nprop = len(x.relations)
     nch = evidence.norm(ch)
     kept = []
@@ -533,6 +533,14 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
             for _, md, _, d in llm_docs
             for ch in chunking.chunks(md)
         ]
+        # bounded reference knowledge for vocabulary-bound documents
+        ref_ctx: dict[str, str | None] = {}
+        for _, md, _, d in llm_docs:
+            si = (source_info or {}).get(d)
+            if si and (si[2] or si[4]):
+                from . import vocab as vocab_mod
+
+                ref_ctx[d] = vocab_mod.reference_context(conn, md)
         chunks_per_doc: dict[str, int] = {}
         for d, _ in tasks:
             chunks_per_doc[d] = chunks_per_doc.get(d, 0) + 1
@@ -542,7 +550,7 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
             pool.submit(cost.bound(_extract_chunk, d, "extract"), llm, ch,
                         metas[d].doc_type, ontology,
                         learned, examples_for(metas[d].doc_type),
-                        negatives_for(metas[d].doc_type)) for d, ch in tasks
+                        negatives_for(metas[d].doc_type), ref_ctx.get(d)) for d, ch in tasks
         ]
         for idx, (d, _) in enumerate(tasks, 1):
             emit("extract", d, path_by_doc[d], chunk=idx,
@@ -595,7 +603,7 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
                     pool.submit(cost.bound(_extract_chunk, d, "big_extract"), big_llm, ch,
                                 metas[d].doc_type, ontology,
                                 learned, examples_for(metas[d].doc_type),
-                                negatives_for(metas[d].doc_type))
+                                negatives_for(metas[d].doc_type), ref_ctx.get(d))
                     for d, ch in big_tasks
                 ]
                 big_results: dict[str, list] = {d: [] for d in big_meta}
@@ -800,6 +808,7 @@ def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emi
 
     seen: set[tuple] = set()
     rows: list[tuple] = []
+    link_rows: list = []
     confs: list[float] = []
     anchors: list[bool] = []
     ent_new = 0
@@ -815,11 +824,13 @@ def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emi
             etype = types.get(resolve.norm_name(r.subject), "Concept")
             if etype == "Concept":
                 etype = predicate_type(r.predicate, "subject", ontology)
+            link_info = None
             if vocab_id:
                 canonical, vtype, matched, via = vocab_mod.link_term(
-                    conn, vocab_id, subj_raw)
+                    conn, vocab_id, subj_raw, context=r.evidence, embedder=emb)
                 if matched:
                     subj_raw, etype = canonical, vtype
+                    link_info = (canonical, via)
                     if via == "fuzzy":
                         fuzzy_hits.append((r.subject, canonical))
                 else:
@@ -828,7 +839,8 @@ def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emi
                     if closed:
                         discarded += 1
                         continue
-                ocan, _ot, omatched, ovia = vocab_mod.link_term(conn, vocab_id, obj_raw)
+                ocan, _ot, omatched, ovia = vocab_mod.link_term(
+                    conn, vocab_id, obj_raw, context=r.evidence, embedder=emb)
                 if omatched:
                     obj_raw = ocan
                     if ovia == "fuzzy":
@@ -857,6 +869,7 @@ def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emi
             offset, section = evidence.locate(md, r.evidence) if md else (None, None)
             rows.append((subject, r.predicate, object_, r.evidence, vf, sup, conf,
                          offset, section))
+            link_rows.append(link_info)
             confs.append(conf)
             ev_tokens = evidence.tokens(evidence.norm(r.evidence))
             anchors.append(
@@ -885,6 +898,13 @@ def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emi
          [r[3] for r in rows], [r[4] for r in rows], [r[5] for r in rows],
          [r[6] for r in rows], [r[7] for r in rows], [r[8] for r in rows]),
     ).fetchall()]
+
+    if vocab_id and any(link_rows):
+        conn.executemany(
+            "INSERT INTO pro_vocab_links(fact_id, vocab_id, term, via) VALUES (%s,%s,%s,%s)",
+            [(fid, vocab_id, term, via)
+             for fid, li in zip(ids, link_rows) if li for term, via in [li]],
+        )
 
     texts = [f"{r[0]} {r[1]} {r[2]}" for r in rows]
     if emit:
