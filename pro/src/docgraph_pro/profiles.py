@@ -265,7 +265,7 @@ def explore(conn, settings, budget_tokens: int = 200000, sample: int = 6,
     """Budget-capped champion/challenger trials: re-extract a sample of recent
     docs with a mutated lever set (dry run — no facts written), compare Wilson
     bounds against the incumbent, and promote confident improvements."""
-    from . import chunking, cost, runtime_config
+    from . import chunking, cost, queue, runtime_config
     from .cascade import judge_gate
     from .ontology import Ontology
     from .pipeline import _extract_chunk, _make_llm, pro_parse
@@ -305,7 +305,7 @@ def explore(conn, settings, budget_tokens: int = 200000, sample: int = 6,
             if spent_today + tok_total >= budget_tokens:
                 break
             try:
-                md, _sha = pro_parse(path)
+                md, _sha = pro_parse(queue.map_path(path, settings))
             except Exception:
                 continue
             xs = []
