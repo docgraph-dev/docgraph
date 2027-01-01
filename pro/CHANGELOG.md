@@ -454,5 +454,15 @@
   SPDX headers on all Pro sources, pyproject license metadata, README license
   sections. Applies to releases from this commit forward; earlier Apache-2.0
   releases remain Apache-2.0.
+- Commercial license terms finalized (COMMERCIAL.md v1.0): complete agreement
+  replacing the draft framework — commercial grant (proprietary embedding +
+  managed service, no AGPL obligations), restrictions (no standalone competing
+  redistribution), dual-licensing boundary, document-volume tiers with suggested
+  GBP list prices (Team £4,900 / Business £14,900 / Enterprise from £39,900),
+  true-up, support SLAs (P1 4h/1h), annual auto-renew term, 30-day cure,
+  perpetual fallback for versions released during the paid term, compliance
+  records via built-in usage data, confidentiality, 90-day warranty, IP
+  indemnity, 12-months-fees liability cap, England & Wales law, Order Form
+  template. Counsel review recommended before first customer execution.
 - Tests: 9 pure unit + Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.

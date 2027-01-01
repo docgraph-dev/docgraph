@@ -784,9 +784,11 @@ DocGraph Pro is **dual-licensed**:
 - **AGPL-3.0-or-later** (`LICENSE`) — free to use, modify, and distribute under
   the Affero GPL, including its network clause: running a modified version as a
   network service requires offering its source to that service's users.
-- **Commercial license** (`COMMERCIAL.md`, draft framework) — for embedding Pro
-  in proprietary products/services or offering it as a managed service without
-  AGPL obligations. Contact: licensing@docgraph.co.uk.
+- **Commercial license** (`COMMERCIAL.md`, complete terms v1.0) — for embedding
+  Pro in proprietary products/services or offering it as a managed service
+  without AGPL obligations. Document-volume tiers (Team/Business/Enterprise),
+  annual subscription, support SLAs, perpetual fallback on non-renewal;
+  executed via an Order Form. Contact: info@globalpredictive.com.
 
 The core package (`docgraph-kg`) remains **Apache-2.0**. Versions of Pro released
 before the license change remain available under Apache-2.0; the change applies
