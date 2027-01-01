@@ -429,14 +429,20 @@ def sync_source(conn, settings, cfg: SourceConfig, full: bool = False,
         if rf.modified:
             source_mod[sp] = rf.modified
 
+    from . import sources
+
+    reg = sources.get_source(conn, name=cfg.name)
     result = queue.enqueue(paths, settings, recursive=False, force=full,
                            label=f"sharepoint:{cfg.name}",
                            source_uris=source_uris, source_modified=source_mod,
                            vocab_name=cfg.vocab_name or None,
                            vocab_mode=cfg.vocab_mode or None,
                            vocab_version=cfg.vocab_version,
-                           areas=cfg.areas or None,
-                           over_budget_policy=cfg.over_budget_policy) if paths else {
+                           areas=(reg["business_areas"] if reg else cfg.areas) or None,
+                           over_budget_policy=(reg["over_budget_policy"] if reg
+                                               else cfg.over_budget_policy),
+                           tags=reg["tags"] if reg else None,
+                           source_id=reg["id"] if reg else None) if paths else {
         "job_id": None, "enqueued": 0, "duplicates": 0, "already_ingested": 0, "scanned": 0}
 
     conn.execute(

@@ -62,14 +62,24 @@ def ingest(
     vocab_mode: Optional[str] = typer.Option(None, "--vocab-mode", help="open | closed"),
     model: Optional[str] = typer.Option(None, "--model", help="Model override for this run (registry id or model id)"),
     area: Optional[list[str]] = typer.Option(None, "--area", help="Business-area tag (repeatable)"),
-    over_budget: str = typer.Option("stop", "--over-budget", help="stop | warn when an area is over budget"),
+    over_budget: Optional[str] = typer.Option(None, "--over-budget", help="stop | warn when over budget"),
+    source: Optional[str] = typer.Option(None, "--source", help="Registered data source name"),
+    tag: Optional[list[str]] = typer.Option(None, "--tag", help="Free-form label (repeatable)"),
     as_json: bool = typer.Option(False, "--json"),
 ):
     """Parallel, incremental ingestion with cached embeddings (regex tier first)."""
+    from . import db, sources
     from .events import EventEmitter
     from .pipeline import ingest_paths
 
     settings = _settings(ctx)
+    sid = None
+    if source:
+        with db.connection(settings) as conn:
+            s = sources.get_source(conn, name=source)
+        if not s:
+            raise SystemExit(f"no source '{source}'")
+        sid = s["id"]
     if concurrency:
         settings = replace(settings, concurrency=concurrency)
     if llm_only:
@@ -85,7 +95,8 @@ def ingest(
         reports = ingest_paths(paths, settings, force=force, recursive=recursive,
                                progress=cb, events=events,
                                vocab_name=vocab, vocab_mode=vocab_mode, model_override=model,
-                               areas=area, over_budget_policy=over_budget)
+                               areas=area, over_budget_policy=over_budget,
+                               source_id=sid, tags=tag)
     if as_json:
         print(jsonlib.dumps({"run_id": events.run_id,
                              "reports": [vars(r) for r in reports]}, indent=2, default=str))
@@ -410,14 +421,26 @@ def enqueue(
     vocab_mode: Optional[str] = typer.Option(None, "--vocab-mode", help="open | closed"),
     model: Optional[str] = typer.Option(None, "--model", help="Model override for this job"),
     area: Optional[list[str]] = typer.Option(None, "--area", help="Business-area tag (repeatable)"),
-    over_budget: str = typer.Option("stop", "--over-budget", help="stop | warn when an area is over budget"),
+    over_budget: Optional[str] = typer.Option(None, "--over-budget", help="stop | warn when over budget"),
+    source: Optional[str] = typer.Option(None, "--source", help="Registered data source name"),
+    tag: Optional[list[str]] = typer.Option(None, "--tag", help="Free-form label (repeatable)"),
 ):
     """Fast scan into the durable work queue (no LLM); workers do the extraction."""
+    from . import db, sources
     from .queue import enqueue as enq
 
-    r = enq(paths, _settings(ctx), recursive=recursive, force=force,
+    settings = _settings(ctx)
+    sid = None
+    if source:
+        with db.connection(settings) as conn:
+            s = sources.get_source(conn, name=source)
+        if not s:
+            raise SystemExit(f"no source '{source}'")
+        sid = s["id"]
+    r = enq(paths, settings, recursive=recursive, force=force,
             label=label, priority=priority, vocab_name=vocab, vocab_mode=vocab_mode,
-            model_override=model, areas=area, over_budget_policy=over_budget)
+            model_override=model, areas=area, over_budget_policy=over_budget,
+            source_id=sid, tags=tag)
     print(f"[bold]job {r['job_id']}[/]: {r['enqueued']} queued "
           f"({r['duplicates']} duplicate, {r['already_ingested']} already ingested, "
           f"{r['scanned']} scanned)")
@@ -1261,6 +1284,110 @@ def area_usage(ctx: typer.Context,
         hist = " · ".join(f"{h['period_start']}: {h['tokens']:,}" for h in a["history"])
         print(f"{a['name']} [{a['state']}]: {hist}")
     print(f"unattributed (last 30 days): {data['unattributed_tokens_30d']:,} tokens")
+
+
+@app.command(name="source-add")
+def source_add(ctx: typer.Context, name: str = typer.Argument(...),
+               kind: str = typer.Option("folder", "--kind", help="folder | upload | sharepoint"),
+               path: str = typer.Option("", "--path", help="Server/shared folder path"),
+               tag: Optional[list[str]] = typer.Option(None, "--tag", help="Free-form label (repeatable)"),
+               area: Optional[list[str]] = typer.Option(None, "--area", help="Business-area tag (repeatable)"),
+               budget: Optional[int] = typer.Option(None, "--budget", help="Token cap per period (omit = no cap)"),
+               period: str = typer.Option("monthly", "--period", help="monthly | weekly | daily"),
+               warn_pct: int = typer.Option(80, "--warn-pct"),
+               over_budget: str = typer.Option("stop", "--over-budget", help="stop | warn"),
+               vocab: Optional[str] = typer.Option(None, "--vocab"),
+               vocab_mode: Optional[str] = typer.Option(None, "--vocab-mode"),
+               model: Optional[str] = typer.Option(None, "--model")):
+    """Register or update a data source (tags, business areas, token budget, policy)."""
+    from . import db, sources
+
+    with db.connection(_settings(ctx)) as conn:
+        r = sources.register(conn, name, kind=kind, path=path, tags=tag, area_tags=area,
+                             budget_tokens=budget, period=period, warn_pct=warn_pct,
+                             policy=over_budget, vocab_name=vocab, vocab_mode=vocab_mode,
+                             model_override=model, actor="cli")
+    print(f"source '{r['name']}' (#{r['id']}, {r['kind']}) saved")
+
+
+@app.command(name="source-list")
+def source_list(ctx: typer.Context, as_json: bool = typer.Option(False, "--json")):
+    """Registered data sources with tags, areas, budgets and current spend."""
+    from . import db, sources
+
+    with db.connection(_settings(ctx)) as conn:
+        rows = sources.list_sources(conn)
+    if as_json:
+        print(jsonlib.dumps(rows, indent=2))
+        return
+    for s in rows:
+        cap = f"{s['budget_tokens']:,}" if s["budget_tokens"] else "no cap"
+        pct = f" ({s['pct']}%)" if s["pct"] is not None else ""
+        tags = ", ".join(s["tags"]) or "—"
+        ars = ", ".join(s["business_areas"]) or "—"
+        print(f"#{s['id']} {s['name']} [{s['kind']}] tags: {tags} | areas: {ars} | "
+              f"{s['tokens']:,}/{cap} tokens{pct} [{s['state']}] {s['over_budget_policy']} | "
+              f"last: {s['last_status'] or 'never'}")
+    print(f"{len(rows)} source(s)")
+
+
+@app.command(name="source-sync")
+def source_sync(ctx: typer.Context, name: str = typer.Argument(...),
+                full: bool = typer.Option(False, "--full")):
+    """Re-run a source: SharePoint sync, or re-enqueue its folder path."""
+    from . import db, queue, sharepoint, sources
+
+    settings = _settings(ctx)
+    with db.connection(settings) as conn:
+        s = sources.get_source(conn, name=name)
+        if not s:
+            raise SystemExit(f"no source '{name}'")
+        if s["kind"] == "sharepoint":
+            row = next((x for x in db.sharepoint_sources(conn)
+                        if x["id"] == s["sharepoint_source_id"]), None)
+            if not row:
+                raise SystemExit("SharePoint connection missing")
+            r = sharepoint.sync_source(conn, settings,
+                                       sharepoint.cfg_from_row(row, sharepoint.credentials_from_env()),
+                                       full=full)
+            print(f"synced {s['name']}: {r['downloaded']} downloaded, {r['enqueued']} enqueued")
+        else:
+            if not s["path"]:
+                raise SystemExit("source has no path to enqueue")
+            r = queue.enqueue([s["path"]], settings, recursive=True,
+                              label=f"source:{s['name']}", source_id=s["id"])
+            print(f"enqueued {r['enqueued']} from {s['name']} (job {r['job_id']})")
+
+
+@app.command(name="source-usage")
+def source_usage(ctx: typer.Context,
+                 periods: int = typer.Option(6, "--periods"),
+                 as_json: bool = typer.Option(False, "--json")):
+    """Per-source token spend history."""
+    from . import db, sources
+
+    with db.connection(_settings(ctx)) as conn:
+        data = sources.source_usage(conn, periods=periods)
+    if as_json:
+        print(jsonlib.dumps(data, indent=2))
+        return
+    for s in data["sources"]:
+        hist = " · ".join(f"{h['period_start']}: {h['tokens']:,}" for h in s["history"])
+        print(f"{s['name']} [{s['state']}]: {hist}")
+    print(f"{len(data['sources'])} source(s)")
+
+
+@app.command(name="source-rm")
+def source_rm(ctx: typer.Context, name: str = typer.Argument(...)):
+    """Delete a registered source (SharePoint connections are removed too)."""
+    from . import db, sources
+
+    with db.connection(_settings(ctx)) as conn:
+        s = sources.get_source(conn, name=name)
+        if not s:
+            raise SystemExit(f"no source '{name}'")
+        sources.delete_source(conn, s["id"], actor="cli")
+    print(f"source '{name}' deleted")
 
 
 @app.command(name="sharepoint-add")

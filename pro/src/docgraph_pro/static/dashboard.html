@@ -247,7 +247,7 @@
     <a class="nav" data-nav="review"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3 8-8"/><path d="M21 12v7a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2h11"/></svg><span>Review &amp; Governance</span></a>
     <a class="nav" data-nav="vocab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 016.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 014 19.5v-15A2.5 2.5 0 016.5 2z"/><path d="M9 7h7M9 11h5"/></svg><span>Vocabularies &amp; Graphs</span></a>
     <div class="navlbl">Ingest</div>
-    <a class="nav" data-nav="upload"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a2 2 0 002 2h12a2 2 0 002-2v-3"/></svg><span>Upload Documents</span></a>
+    <a class="nav" data-nav="engineering"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg><span>Data Engineering</span></a>
     <div class="navlbl" data-perm="admin">Admin</div>
     <a class="nav" data-nav="admin" data-perm="admin"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75"/></svg><span>Users &amp; Roles</span></a>
   </nav>
@@ -846,83 +846,103 @@
     </div>
   </div>
 
-  <div class="page" data-page="upload" style="margin-top:16px">
-    <div class="up-grid">
+  <div class="page" data-page="engineering" style="margin-top:16px">
+    <div class="tablewrap">
+      <div class="controls">
+        <span class="stage" style="font-weight:600">Data sources — tags, business areas and budgets per source</span>
+        <span class="pager"><button id="src-refresh">Refresh</button></span>
+      </div>
+      <table>
+        <caption>Registered ingestion origins — SharePoint libraries, server folders and upload batches</caption>
+        <thead><tr><th>Source</th><th>Kind</th><th>Tags</th><th>Business areas</th>
+          <th>Budget</th><th>Spent (period)</th><th>Policy</th><th>Last run</th><th>Action</th></tr></thead>
+        <tbody id="src-rows"></tbody>
+      </table>
+      <div class="empty" id="src-empty">No data sources registered — add one below.</div>
+    </div>
+
+    <div class="tablewrap" style="margin-top:16px">
+      <h3 style="margin:0 0 8px">Register / edit a data source</h3>
+      <p class="hint">Tags are free-form labels for organizing and filtering; business areas own the cost and carry
+        their own budgets. A source can also have its own token cap — ingestion holds when either the source cap or a
+        tagged area's budget is exceeded (stop policy). Saving an existing name updates it.</p>
+      <div class="up-grid">
+        <div class="field"><label for="src-name">Source name</label>
+          <input type="text" id="src-name" placeholder="e.g. cardiology-library"></div>
+        <div class="field"><label for="src-kind">Kind</label>
+          <select id="src-kind"><option value="folder">Server / shared folder</option><option value="sharepoint">SharePoint library</option><option value="upload">Upload batch</option></select></div>
+        <div class="field" id="src-path-field"><label for="src-path">Folder path</label>
+          <input type="text" id="src-path" placeholder="/data/corpus/medical  or  benchmarks/corpus/medical"></div>
+        <div class="field"><label for="src-tags">Tags (comma-separated)</label>
+          <input type="text" id="src-tags" placeholder="medical, 2026, clinical"></div>
+        <div class="field"><label for="src-areas">Business areas (ctrl-click for multiple)</label>
+          <select id="src-areas" multiple size="3"></select></div>
+        <div class="field"><label for="src-budget">Token budget per period (blank = no cap)</label>
+          <input type="number" id="src-budget" min="0" placeholder="e.g. 20000000"></div>
+        <div class="field"><label for="src-period">Budget period</label>
+          <select id="src-period"><option value="monthly">monthly</option><option value="weekly">weekly</option><option value="daily">daily</option></select></div>
+        <div class="field"><label for="src-warn">Warning threshold (% of budget)</label>
+          <input type="number" id="src-warn" min="1" max="100" value="80"></div>
+        <div class="field"><label for="src-policy">When over budget</label>
+          <select id="src-policy"><option value="stop">stop — hold new documents</option><option value="warn">warn — keep ingesting</option></select></div>
+        <div class="field"><label for="src-vocab">Vocabulary (optional)</label>
+          <input type="text" id="src-vocab" placeholder="controlled vocabulary name"></div>
+      </div>
+      <div class="up-grid" id="src-sp-fields" hidden>
+        <div class="field"><label for="src-backend">Backend</label>
+          <select id="src-backend"><option value="online">SharePoint Online (Graph)</option><option value="onprem">On-Premises (REST)</option></select></div>
+        <div class="field"><label for="src-site">Site URL</label>
+          <input type="text" id="src-site" placeholder="https://contoso.sharepoint.com/sites/policy"></div>
+        <div class="field"><label for="src-library">Drive ID / library</label>
+          <input type="text" id="src-library" placeholder="Documents (or Graph drive id)"></div>
+        <div class="field"><label for="src-folder">Folder (optional)</label>
+          <input type="text" id="src-folder" placeholder="Policies/2026"></div>
+      </div>
+      <p class="hint" id="src-sp-hint" hidden>SharePoint app credentials come from the server env
+        (DOCGRAPH_SP_TENANT_ID / CLIENT_ID / CLIENT_SECRET).</p>
+      <div style="margin-top:12px;display:flex;gap:8px">
+        <button class="btn-primary" id="src-save">Save source</button>
+        <button id="src-save-run" class="act run" data-perm="pipeline">Save &amp; run now</button>
+      </div>
+      <div class="up-result" id="src-result" hidden></div>
+    </div>
+
+    <div class="up-grid" style="margin-top:16px">
       <div class="tablewrap up-card" data-perm="pipeline">
         <h3>Upload a folder from this computer</h3>
-        <p class="hint">Pick a folder of documents (PDF, Word, PowerPoint, Excel, Markdown, HTML, text). Files upload to the server and join the ingestion queue.</p>
+        <p class="hint">Pick a folder of documents (PDF, Word, PowerPoint, Excel, Markdown, HTML, text). Files upload
+          to the server, register as a source and join the ingestion queue.</p>
         <div class="drop" id="drop">Click to choose a folder, or drag &amp; drop files here</div>
         <input type="file" id="file-input" webkitdirectory multiple hidden>
         <div class="checks" style="margin-top:14px">
           <label><input type="checkbox" id="up-force"> re-ingest unchanged files</label>
         </div>
-        <div class="field"><label for="up-model">Model for this run</label>
-          <select id="up-model"><option value="">default (admin config)</option></select></div>
+        <div class="field"><label for="up-source">Register as source (name)</label>
+          <input type="text" id="up-source" value="browser upload"></div>
+        <div class="field"><label for="up-tags">Tags (comma-separated)</label>
+          <input type="text" id="up-tags" placeholder="medical, 2026"></div>
         <div class="field"><label for="up-areas">Business areas (ctrl-click for multiple)</label>
           <select id="up-areas" multiple size="3"></select></div>
-        <div class="field"><label for="up-policy">When a tagged area is over budget</label>
+        <div class="field"><label for="up-budget">Source token budget (blank = no cap)</label>
+          <input type="number" id="up-budget" min="0"></div>
+        <div class="field"><label for="up-period">Budget period</label>
+          <select id="up-period"><option value="monthly">monthly</option><option value="weekly">weekly</option><option value="daily">daily</option></select></div>
+        <div class="field"><label for="up-policy">When over budget</label>
           <select id="up-policy"><option value="stop">stop — hold new documents</option><option value="warn">warn — keep ingesting</option></select></div>
+        <div class="field"><label for="up-model">Model for this run</label>
+          <select id="up-model"><option value="">default (admin config)</option></select></div>
         <button class="btn-primary" id="up-btn" disabled>Upload &amp; enqueue</button>
         <div id="up-result"></div>
       </div>
-      <div class="tablewrap up-card" data-perm="pipeline">
-        <h3>Enqueue a server / shared folder</h3>
-        <p class="hint">Point to a folder already on the server or shared filesystem. All documents in it are queued recursively for the worker fleet.</p>
-        <div class="field"><label for="folder-path">Folder path</label>
-          <input type="text" id="folder-path" placeholder="/data/corpus/medical  or  benchmarks/corpus/medical"></div>
-        <div class="field"><label for="folder-label">Job label (optional)</label>
-          <input type="text" id="folder-label" placeholder="e.g. medical batch 2026-12"></div>
-        <div class="checks">
-          <label><input type="checkbox" id="folder-recursive" checked> recursive</label>
-          <label><input type="checkbox" id="folder-force"> force re-ingest</label>
-        </div>
-        <div class="field"><label for="folder-model">Model for this job</label>
-          <select id="folder-model"><option value="">default (admin config)</option></select></div>
-        <div class="field"><label for="folder-areas">Business areas (ctrl-click for multiple)</label>
-          <select id="folder-areas" multiple size="3"></select></div>
-        <div class="field"><label for="folder-policy">When a tagged area is over budget</label>
-          <select id="folder-policy"><option value="stop">stop — hold new documents</option><option value="warn">warn — keep ingesting</option></select></div>
-        <button class="btn-primary" id="folder-btn">Enqueue folder</button>
-        <div id="folder-result"></div>
+      <div class="tablewrap up-card">
+        <h3>Queue status</h3>
+        <table>
+          <thead><tr><th>Queued</th><th>In flight</th><th>Done</th><th>Dead-letter</th><th>Workers</th></tr></thead>
+          <tbody><tr><td id="u-queued">—</td><td id="u-claimed">—</td><td id="u-done">—</td><td id="u-dead">—</td><td id="u-workers">—</td></tr></tbody>
+        </table>
+        <p class="hint">Documents from over-budget sources on the <b>stop</b> policy are held in the queue until the
+          budget recovers or the period rolls. Sources run on demand (Save &amp; run now / sync) or via the worker fleet.</p>
       </div>
-    </div>
-    <div class="tablewrap" style="margin-top:16px">
-      <div class="controls">
-        <span class="stage" style="font-weight:600">SharePoint sources</span>
-        <span class="pager"><button id="sp-refresh">Refresh</button><button id="sp-sync-all" class="act run" data-perm="pipeline">Sync all</button></span>
-      </div>
-      <table>
-        <caption>Connected SharePoint libraries — sync downloads documents into the queue (incremental)</caption>
-        <thead><tr><th>Name</th><th>Backend</th><th>Site / library</th><th>Last sync</th><th>Action</th></tr></thead>
-        <tbody id="sp-rows"></tbody>
-      </table>
-      <div class="empty" id="sp-empty">No SharePoint sources yet — add one below.</div>
-      <div class="up-card" style="border-top:1px solid var(--line)">
-        <h3>Add a SharePoint source</h3>
-        <p class="hint">App credentials come from the server env (DOCGRAPH_SP_TENANT_ID / CLIENT_ID / CLIENT_SECRET). Register the site/library/folder to sync.</p>
-        <div class="up-grid">
-          <div class="field"><label for="sp-name">Name</label><input type="text" id="sp-name" placeholder="policy-library"></div>
-          <div class="field"><label for="sp-backend">Backend</label>
-            <select id="sp-backend"><option value="online">SharePoint Online (Graph)</option><option value="onprem">On-Premises (REST)</option></select></div>
-          <div class="field"><label for="sp-site">Site URL</label><input type="text" id="sp-site" placeholder="https://contoso.sharepoint.com/sites/policy"></div>
-          <div class="field"><label for="sp-library">Drive ID / library</label><input type="text" id="sp-library" placeholder="Documents (or Graph drive id)"></div>
-          <div class="field"><label for="sp-folder">Folder (optional)</label><input type="text" id="sp-folder" placeholder="Policies/2026"></div>
-          <div class="field"><label for="sp-areas">Business areas (ctrl-click for multiple)</label>
-            <select id="sp-areas" multiple size="3"></select></div>
-          <div class="field"><label for="sp-policy">When a tagged area is over budget</label>
-            <select id="sp-policy"><option value="stop">stop — hold new documents</option><option value="warn">warn — keep ingesting</option></select></div>
-        </div>
-        <button class="btn-primary" id="sp-add" data-perm="pipeline">Add source</button>
-        <div id="sp-result"></div>
-      </div>
-    </div>
-
-    <div class="tablewrap" style="margin-top:16px">
-      <table>
-        <caption>Queue status</caption>
-        <thead><tr><th>Queued</th><th>In flight</th><th>Done</th><th>Dead-letter</th><th>Workers</th></tr></thead>
-        <tbody><tr><td id="u-queued">—</td><td id="u-claimed">—</td><td id="u-done">—</td><td id="u-dead">—</td><td id="u-workers">—</td></tr></tbody>
-      </table>
     </div>
   </div>
 </main>
@@ -2377,7 +2397,7 @@ const areaBadge = (state) => "<span class='badge " +
 
 function fillAreaSelects(areas) {
   const opts = areas.map((a) => "<option value='" + esc(a.name) + "'>" + esc(a.name) + "</option>").join("");
-  for (const id of ["up-areas", "folder-areas", "sp-areas"]) {
+  for (const id of ["up-areas", "src-areas"]) {
     const sel = $(id), cur = selectedAreas(id);
     sel.innerHTML = opts;
     for (const o of sel.options) o.selected = cur.includes(o.value);
@@ -2667,7 +2687,7 @@ const PAGES = {
   accuracy: ["Accuracy & Learning", "Champion promotion, evaluation history, drift, routing and re-processing."],
   review: ["Review & Governance", "Active-learning review queue, alias decisions and dead-letter recovery."],
   vocab: ["Vocabularies & Graphs", "Load controlled vocabularies and import reference graphs — versioned, governed, linked into extraction."],
-  upload: ["Upload Documents", "Point to a folder or upload files to enqueue documents for ingestion."],
+  engineering: ["Data Engineering", "Consolidated data sources — SharePoint libraries, server folders and uploads, each with tags, business areas and a token budget."],
   admin: ["Users & Roles", "Manage accounts: admin, ontologist, data engineer, management. Changes revoke sessions immediately."],
 };
 function showPage(name) {
@@ -2686,8 +2706,8 @@ function showPage(name) {
   if (name === "reports") { pollReports(); pollAreas(); }
   if (name === "vocab") pollVocab();
   if (name === "admin") { pollAdmin(); pollAdminConfig(); pollAdminAreas(); }
-  if (name === "upload") {
-    pollUploadQueue(); pollSharePoint();
+  if (name === "engineering") {
+    pollUploadQueue(); pollSources();
     fetch("/models").then((r) => r.ok ? r.json() : []).then(fillModelSelects).catch(() => {});
     fetch("/areas").then((r) => r.ok ? r.json() : []).then(fillAreaSelects).catch(() => {});
   }
@@ -2936,126 +2956,173 @@ drop.addEventListener("dragleave", () => drop.classList.remove("over"));
 drop.addEventListener("drop", (e) => {
   e.preventDefault(); drop.classList.remove("over"); setUpFiles([...e.dataTransfer.files]);
 });
+const splitTags = (s) => s.split(",").map((t) => t.trim()).filter(Boolean);
+const numOrNull = (id) => $(id).value === "" ? null : Number($(id).value);
+
 $("up-btn").addEventListener("click", async () => {
   const btn = $("up-btn"), res = $("up-result");
   btn.disabled = true; btn.textContent = "Uploading…";
-  const fd = new FormData(); const rels = [];
-  for (const f of upFiles) { fd.append("files", f); rels.push(f.webkitRelativePath || f.name); }
-  fd.append("relpaths", JSON.stringify(rels));
-  fd.append("label", "browser upload");
-  fd.append("force", $("up-force").checked ? "true" : "false");
-  fd.append("model", $("up-model").value);
-  fd.append("areas", JSON.stringify(selectedAreas("up-areas")));
-  fd.append("over_budget_policy", $("up-policy").value);
+  const srcName = $("up-source").value.trim() || "browser upload";
+  const areas = selectedAreas("up-areas");
   try {
+    // register/update the upload source with its tags, areas and budget first
+    const sr = await fetch("/sources", { method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: srcName, kind: "upload",
+        tags: splitTags($("up-tags").value), areas,
+        budget_tokens: numOrNull("up-budget"), budget_period: $("up-period").value,
+        over_budget_policy: $("up-policy").value }) });
+    const sj = await sr.json();
+    if (!sr.ok) throw new Error(sj.detail || "source registration failed");
+    const fd = new FormData(); const rels = [];
+    for (const f of upFiles) { fd.append("files", f); rels.push(f.webkitRelativePath || f.name); }
+    fd.append("relpaths", JSON.stringify(rels));
+    fd.append("label", srcName);
+    fd.append("force", $("up-force").checked ? "true" : "false");
+    fd.append("model", $("up-model").value);
+    fd.append("source", srcName);
+    fd.append("tags", JSON.stringify(splitTags($("up-tags").value)));
     const r = await fetch("/upload", { method: "POST", body: fd });
     const j = await r.json();
     if (!r.ok) throw new Error(j.detail || "upload failed");
     res.className = "up-result";
     res.textContent = `Saved ${j.saved} file(s); enqueued ${j.enqueued} ` +
       `(${j.duplicates} duplicates, ${j.already_ingested} already ingested). Job ${j.job_id}.`;
-    pollUploadQueue();
+    pollUploadQueue(); pollSources();
   } catch (e) { res.className = "up-result err"; res.textContent = "Upload failed: " + e.message; }
   btn.disabled = false; btn.textContent = "Upload & enqueue";
-});
-$("folder-btn").addEventListener("click", async () => {
-  const path = $("folder-path").value.trim(), res = $("folder-result");
-  if (!path) { res.className = "up-result err"; res.textContent = "Enter a folder path."; return; }
-  const btn = $("folder-btn"); btn.disabled = true; btn.textContent = "Enqueuing…";
-  try {
-    const label = $("folder-label").value.trim() || "folder upload";
-    const r = await fetch("/enqueue?label=" + encodeURIComponent(label), {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ paths: [path], recursive: $("folder-recursive").checked,
-                             force: $("folder-force").checked,
-                             model: $("folder-model").value || null,
-                             areas: selectedAreas("folder-areas"),
-                             over_budget_policy: $("folder-policy").value }),
-    });
-    const j = await r.json();
-    if (!r.ok) throw new Error(j.detail || "enqueue failed");
-    res.className = "up-result";
-    res.textContent = `Scanned ${j.scanned}; enqueued ${j.enqueued} ` +
-      `(${j.duplicates} duplicates, ${j.already_ingested} already ingested). Job ${j.job_id}.`;
-    pollUploadQueue();
-  } catch (e) { res.className = "up-result err"; res.textContent = "Enqueue failed: " + e.message; }
-  btn.disabled = false; btn.textContent = "Enqueue folder";
 });
 async function pollUploadQueue() {
   try {
     const r = await fetch("/queue/stats"); if (!r.ok) return;
     const s = await r.json(); const q = s.queue || {};
     $("u-queued").textContent = (q.queued || 0) +
-      (s.held_over_budget ? " (" + s.held_over_budget + " held: area over budget)" : "");
+      (s.held_over_budget ? " (" + s.held_over_budget + " held: over budget)" : "");
     $("u-claimed").textContent = q.claimed || 0;
     $("u-done").textContent = q.done || 0;
     $("u-dead").textContent = q.dead || 0;
     $("u-workers").textContent = (s.workers || []).length;
   } catch (_) { /* best-effort */ }
 }
-async function pollSharePoint() {
+// ---- data engineering: unified source registry ----
+let srcCache = [];
+async function pollSources() {
   try {
-    const r = await fetch("/sharepoint/sources"); if (!r.ok) return;
-    const rows = await r.json();
-    const tb = $("sp-rows"); tb.innerHTML = "";
-    $("sp-empty").hidden = rows.length > 0;
-    for (const s of rows) {
+    const r = await fetch("/sources"); if (!r.ok) return;
+    srcCache = await r.json();
+    const tb = $("src-rows"); tb.innerHTML = "";
+    $("src-empty").hidden = srcCache.length > 0;
+    for (const s of srcCache) {
       const tr = document.createElement("tr");
-      const loc = esc(s.site_url) +
-        (s.drive_id ? " / " + esc(s.drive_id) : s.library ? " / " + esc(s.library) : "") +
-        (s.folder ? " / " + esc(s.folder) : "");
+      const tags = (s.tags || []).map((t) => "<span class='chip'>" + esc(t) + "</span>").join(" ") || "—";
+      const ars = (s.business_areas || []).map((t) => "<span class='chip'>" + esc(t) + "</span>").join(" ") || "—";
+      const budget = s.budget_tokens ? fmtN(s.budget_tokens) + " / " + esc(s.budget_period) : "no cap";
+      const spent = fmtN(s.tokens) + (s.pct != null ? " (" + s.pct + "%)" : "");
       tr.innerHTML =
-        "<td><div class='doc'>" + esc(s.name) + "</div></td>" +
-        "<td><span class='badge " + (s.backend === "online" ? "running" : "done") + "'>" + esc(s.backend) + "</span></td>" +
-        "<td><span class='path'>" + loc + "</span></td>" +
+        "<td><div class='doc'>" + esc(s.name) + "</div><div class='path'>" + esc(s.path || "") + "</div></td>" +
+        "<td><span class='badge'>" + esc(s.kind) + "</span></td>" +
+        "<td>" + tags + "</td>" +
+        "<td>" + ars + "</td>" +
+        "<td class='time'>" + budget + "</td>" +
+        "<td class='facts'>" + spent + " " + areaBadge(s.state) + "</td>" +
+        "<td class='time'>" + esc(s.over_budget_policy) + "</td>" +
         "<td class='time'>" + esc(s.last_status || "never") + "</td>" +
-        "<td><button class='act run' data-perm='pipeline'>Sync</button> <button class='act' data-perm='pipeline'>Full</button></td>";
-      const [sync, full] = tr.querySelectorAll("button");
-      const doSync = async (isFull, btn) => {
-        btn.disabled = true; const old = btn.textContent; btn.textContent = "syncing…";
-        try {
-          const rr = await fetch("/sharepoint/sync", { method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ name: s.name, full: isFull }) });
-          const j = await rr.json();
-          if (!rr.ok) throw new Error(j.detail || "sync failed");
-          btn.textContent = "done ✓"; pollSharePoint(); pollUploadQueue();
-        } catch (e) { btn.textContent = "error"; btn.title = e.message; }
-        setTimeout(() => { btn.disabled = false; btn.textContent = old; }, 1500);
-      };
-      sync.addEventListener("click", () => doSync(false, sync));
-      full.addEventListener("click", () => doSync(true, full));
+        "<td><button class='act' data-sedit='" + s.id + "'>edit</button> " +
+        "<button class='act run' data-perm='pipeline' data-ssync='" + s.id + "'>" +
+        (s.kind === "sharepoint" ? "sync" : "enqueue") + "</button> " +
+        "<button class='act bad' data-perm='pipeline' data-sdel='" + s.id + "'>delete</button></td>";
       tb.appendChild(tr);
     }
+    tb.querySelectorAll("[data-sedit]").forEach((b) => b.addEventListener("click", () => {
+      const s = srcCache.find((x) => x.id === Number(b.dataset.sedit));
+      if (!s) return;
+      $("src-name").value = s.name;
+      $("src-kind").value = s.kind;
+      $("src-path").value = s.path || "";
+      $("src-tags").value = (s.tags || []).join(", ");
+      $("src-budget").value = s.budget_tokens != null ? s.budget_tokens : "";
+      $("src-period").value = s.budget_period;
+      $("src-warn").value = s.warn_pct;
+      $("src-policy").value = s.over_budget_policy;
+      $("src-vocab").value = s.vocab_name || "";
+      const sel = $("src-areas");
+      for (const o of sel.options) o.selected = (s.business_areas || []).includes(o.value);
+      toggleSrcKind();
+      $("src-name").scrollIntoView({ behavior: "smooth", block: "center" });
+    }));
+    tb.querySelectorAll("[data-ssync]").forEach((b) => b.addEventListener("click", async () => {
+      b.disabled = true; const old = b.textContent; b.textContent = "running…";
+      try {
+        const rr = await fetch("/sources/" + b.dataset.ssync + "/sync", { method: "POST" });
+        const j = await rr.json();
+        if (!rr.ok) throw new Error(j.detail || "run failed");
+        b.textContent = "done ✓"; pollSources(); pollUploadQueue();
+      } catch (e) { b.textContent = "error"; b.title = e.message; }
+      setTimeout(() => { b.disabled = false; b.textContent = old; }, 1500);
+    }));
+    tb.querySelectorAll("[data-sdel]").forEach((b) => b.addEventListener("click", async () => {
+      const s = srcCache.find((x) => x.id === Number(b.dataset.sdel));
+      if (!confirm("Delete source '" + (s ? s.name : b.dataset.sdel) + "'?" +
+        (s && s.kind === "sharepoint" ? " Its SharePoint connection is removed too." : ""))) return;
+      await fetch("/sources/" + b.dataset.sdel, { method: "DELETE" });
+      pollSources();
+    }));
   } catch (_) { /* best-effort */ }
 }
-$("sp-refresh").addEventListener("click", pollSharePoint);
-$("sp-sync-all").addEventListener("click", async () => {
-  const b = $("sp-sync-all"); b.disabled = true; b.textContent = "syncing…";
-  try { await fetch("/sharepoint/sync", { method: "POST",
-    headers: { "Content-Type": "application/json" }, body: JSON.stringify({ all: true }) });
-    pollSharePoint(); pollUploadQueue(); } catch (_) {}
-  b.disabled = false; b.textContent = "Sync all";
-});
-$("sp-add").addEventListener("click", async () => {
-  const res = $("sp-result");
-  const body = { name: $("sp-name").value.trim(), backend: $("sp-backend").value,
-    site_url: $("sp-site").value.trim(), library: $("sp-library").value.trim(),
-    folder: $("sp-folder").value.trim(), areas: selectedAreas("sp-areas"),
-    over_budget_policy: $("sp-policy").value };
-  if (!body.name || !body.site_url) { res.className = "up-result err";
-    res.textContent = "Name and site URL are required."; return; }
-  if (body.backend === "online") { body.drive_id = body.library; body.library = ""; }
+
+function toggleSrcKind() {
+  const sp = $("src-kind").value === "sharepoint";
+  $("src-sp-fields").hidden = !sp;
+  $("src-sp-hint").hidden = !sp;
+  $("src-path-field").style.display = sp ? "none" : "";
+}
+$("src-kind").addEventListener("change", toggleSrcKind);
+$("src-refresh").addEventListener("click", pollSources);
+
+async function saveSource(runNow) {
+  const res = $("src-result");
+  res.hidden = false; res.className = "up-result"; res.textContent = "Saving…";
+  const name = $("src-name").value.trim();
+  const kind = $("src-kind").value;
+  if (!name) { res.className = "up-result err"; res.textContent = "Source name is required."; return; }
+  const areas = selectedAreas("src-areas");
+  const policy = $("src-policy").value;
   try {
-    const r = await fetch("/sharepoint/sources", { method: "POST",
-      headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    if (kind === "sharepoint") {
+      const site = $("src-site").value.trim();
+      if (!site) throw new Error("Site URL is required for SharePoint sources.");
+      const sp = { name, backend: $("src-backend").value, site_url: site,
+        folder: $("src-folder").value.trim(), areas, over_budget_policy: policy };
+      if (sp.backend === "online") sp.drive_id = $("src-library").value.trim();
+      else sp.library = $("src-library").value.trim();
+      const r0 = await fetch("/sharepoint/sources", { method: "POST",
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify(sp) });
+      const j0 = await r0.json();
+      if (!r0.ok) throw new Error(j0.detail || "SharePoint registration failed");
+    } else if (kind === "folder" && !$("src-path").value.trim()) {
+      throw new Error("Folder path is required for folder sources.");
+    }
+    const r = await fetch("/sources", { method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, kind, path: $("src-path").value.trim(),
+        tags: splitTags($("src-tags").value), areas,
+        budget_tokens: numOrNull("src-budget"), budget_period: $("src-period").value,
+        warn_pct: Number($("src-warn").value) || 80, over_budget_policy: policy,
+        vocab: $("src-vocab").value.trim() }) });
     const j = await r.json();
-    if (!r.ok) throw new Error(j.detail || "add failed");
-    res.className = "up-result"; res.textContent = "Added source '" + j.name + "'.";
-    $("sp-name").value = ""; $("sp-site").value = ""; $("sp-library").value = ""; $("sp-folder").value = "";
-    pollSharePoint();
-  } catch (e) { res.className = "up-result err"; res.textContent = "Add failed: " + e.message; }
-});
+    if (!r.ok) throw new Error(j.detail || "save failed");
+    res.textContent = "Saved source '" + j.name + "'.";
+    if (runNow) {
+      const rr = await fetch("/sources/" + j.id + "/sync", { method: "POST" });
+      const jj = await rr.json();
+      if (!rr.ok) throw new Error(jj.detail || "run failed");
+      res.textContent += " Run started — watch the queue below.";
+    }
+    pollSources(); pollUploadQueue();
+  } catch (e) { res.className = "up-result err"; res.textContent = "Save failed: " + e.message; }
+}
+$("src-save").addEventListener("click", () => saveSource(false));
+$("src-save-run").addEventListener("click", () => saveSource(true));
 
 $("rq-strategy").addEventListener("change", () => pollImprove());
 
@@ -3187,7 +3254,7 @@ function fillModelSelects(models) {
   }
   const runOpts = "<option value=''>default (admin config)</option>" +
     models.map((m) => "<option value='" + esc(m.model_id) + "'>" + esc(m.label) + " (" + esc(m.model_id) + ")</option>").join("");
-  for (const id of ["up-model", "folder-model"]) {
+  for (const id of ["up-model"]) {
     const sel = $(id), cur = sel.value;
     sel.innerHTML = runOpts;
     sel.value = cur;

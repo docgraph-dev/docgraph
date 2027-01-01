@@ -511,5 +511,19 @@
   ingest/enqueue/sharepoint-add; REST /areas, /areas/usage (CSV export), /admin/areas;
   dashboard Reports spend-vs-budget meters + history, Admin area management, area
   multi-selects + policy on all upload/enqueue/SharePoint forms, held-count in queue panel.
+- **Data Engineering section — consolidated data-source registry.** The dashboard's
+  Upload Documents page becomes **Data Engineering**: one registry (`pro_data_sources`)
+  for SharePoint libraries, server/shared folders and upload batches, each with
+  free-form **tags**, **business-area** tags, an optional **token budget** (monthly/
+  weekly/daily) and a per-source stop/warn policy; persistent and editable (edit /
+  sync-or-re-enqueue / delete, spend-vs-budget + last-run per source). Source spend
+  accumulates in full in an incremental `pro_source_spend` ledger at cost-flush time
+  alongside the area split; a 'stop' source is held at claim time when EITHER its own
+  cap or a tagged area's budget is exceeded (NULL source_id/areas never held — guarded).
+  SharePoint connections auto-register (re-registration preserves registry tags/budget);
+  uploads register under their source name; `--source` on enqueue/ingest inherits source
+  defaults (tags, areas, policy, vocab, model). Tags + source_id flow queue → worker →
+  documents. CLI source-add/-list/-sync/-usage/-rm; REST /sources, /sources/usage,
+  /sources/{id}/sync, DELETE /sources/{id} (pipeline role), reads all roles.
 - Tests: 9 pure unit + Postgres integration (auto-skip without a reachable store);
   CI workflow with pgvector service container.

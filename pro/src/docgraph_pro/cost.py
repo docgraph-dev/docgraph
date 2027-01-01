@@ -81,14 +81,14 @@ def flush(conn, doc_id: str, run_id: str = "") -> dict:
     for r in rows:
         steps[r[2]] = steps.get(r[2], 0) + r[6]
     if rows:
-        # business-area budget ledger: split this flush's tokens across the
-        # document's area tags (doc counted once, on its main ingest flush)
-        from . import areas
+        # budget ledgers: area split + owning-source cap (doc counted once,
+        # on its main ingest flush)
+        from . import areas, sources
 
-        areas.record_spend(
-            conn, doc_id, sum(r[6] for r in rows),
-            count_doc=run_id != "explore" and bool(set(steps) & {"extract", "embed"}),
-        )
+        total = sum(r[6] for r in rows)
+        count_doc = run_id != "explore" and bool(set(steps) & {"extract", "embed"})
+        areas.record_spend(conn, doc_id, total, count_doc=count_doc)
+        sources.record_spend(conn, doc_id, total, count_doc=count_doc)
     return {
         "prompt_tokens": sum(r[4] for r in rows),
         "completion_tokens": sum(r[5] for r in rows),

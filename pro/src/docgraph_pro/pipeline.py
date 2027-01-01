@@ -304,7 +304,9 @@ def ingest_paths(
     vocab_version: int | None = None,
     model_override: str | None = None,
     areas: list[str] | None = None,
-    over_budget_policy: str = "stop",
+    over_budget_policy: str | None = None,
+    source_id: int | None = None,
+    tags: list[str] | None = None,
 ) -> list[IngestReport]:
     files = collect_paths(paths, recursive)
     reports: list[IngestReport] = []
@@ -352,9 +354,24 @@ def ingest_paths(
 
     with db.connection(settings) as conn:
         from . import areas as areas_mod
+        from . import sources as sources_mod
 
-        tags = areas_mod.validate_tags(conn, areas)
-        areas_mod.check_gate(conn, tags, over_budget_policy)
+        src = sources_mod.get_source(conn, source_id=source_id) if source_id else None
+        if source_id and not src:
+            raise SystemExit(f"no data source {source_id}")
+        if src:
+            areas = areas if areas is not None else (src["business_areas"] or None)
+            tags = tags if tags is not None else (src["tags"] or None)
+            over_budget_policy = over_budget_policy or src["over_budget_policy"]
+            vocab_name = vocab_name or src["vocab_name"]
+            vocab_mode = vocab_mode or src["vocab_mode"]
+            vocab_version = vocab_version if vocab_version is not None else src["vocab_version"]
+            model_override = model_override or src["model_override"]
+        over_budget_policy = over_budget_policy or "stop"
+        area_tags = areas_mod.validate_tags(conn, areas)
+        doc_tags = list(dict.fromkeys(t.strip() for t in (tags or []) if t and t.strip()))
+        areas_mod.check_gate(conn, area_tags, over_budget_policy)
+        sources_mod.check_gate(conn, source_id, over_budget_policy)
         pending: list[tuple[Path, str, str, str]] = []
         for i, p in enumerate(files, 1):
             note("parse", i, len(files))
@@ -397,13 +414,18 @@ def ingest_paths(
         # stable source identity for direct ingests: the normalized file path,
         # so editing a file and re-ingesting creates a linked version
         source_info = {d: (str(p).replace("\\", "/"), None, vocab_name, vocab_mode,
-                           vocab_version, tags or None)
+                           vocab_version, area_tags or None, doc_tags or None, source_id)
                        for p, _, _, d in pending}
         reports.extend(
             _process_batch(conn, pending, settings, emb, llm, predicates, ontology,
                            emit, started, note, run_id=events.run_id if events else "",
                            source_info=source_info)
         )
+        sources_mod.touch_run(
+            conn, source_id,
+            f"{sum(r.status == 'ingested' for r in reports)} ingested, "
+            f"{sum(r.status == 'failed' for r in reports)} failed")
+        conn.commit()
         if any(r.status == "ingested" and r.facts for r in reports):
             # fresh planner stats immediately after bulk writes; without this the
             # visibility anti-join can pick a nested-loop plan sized for an empty table
@@ -689,14 +711,14 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
         emit("write", doc_id, str(p))
         try:
             # the only token-consuming call inside _write_doc is embedding
-            uri, smod, vname, vmode, vver, doc_areas = (source_info or {}).get(
-                doc_id, (None, None, None, None, None, None))
+            uri, smod, vname, vmode, vver, doc_areas, doc_tags, src_id = (source_info or {}).get(
+                doc_id, (None, None, None, None, None, None, None, None))
             with cost.attribute(doc_id, "embed"):
                 n, ent_new, confs, anchors = _write_doc(
                     conn, doc_id, sha, p, meta, xs, emb, settings, predicates, emit, md=md,
                     source_uri=uri, source_modified=smod,
                     vocab_name=vname, vocab_mode=vmode, vocab_version=vver, ontology=ontology,
-                    business_areas=doc_areas
+                    business_areas=doc_areas, tags=doc_tags, source_id=src_id
                 )
             ti = tier_info.get(doc_id, {})
             vvid = conn.execute(
@@ -785,7 +807,7 @@ def _process_batch(conn, pending, settings, emb, llm, predicates, ontology, emit
 def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emit=None, md=None,
                source_uri=None, source_modified=None,
                vocab_name=None, vocab_mode=None, vocab_version=None, ontology=None,
-               business_areas=None):
+               business_areas=None, tags=None, source_id=None):
     # Version lineage: same source + new content -> a new version whose facts
     # supersede the prior versions' matching facts. Re-ingesting identical
     # content (same doc_id) keeps its version; re-ingesting an OLD version never
@@ -848,8 +870,8 @@ def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emi
     conn.execute(
         "INSERT INTO pro_documents(id, sha256, path, title, doc_type, meta, "
         "source_uri, version, source_modified, vocab_name, vocab_mode, vocab_version, format, "
-        "business_areas) "
-        "VALUES (%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s,%s,%s,%s) "
+        "business_areas, tags, source_id) "
+        "VALUES (%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
         "ON CONFLICT (id) DO UPDATE SET sha256=EXCLUDED.sha256, path=EXCLUDED.path, "
         "title=EXCLUDED.title, doc_type=EXCLUDED.doc_type, meta=EXCLUDED.meta, "
         "source_uri=COALESCE(EXCLUDED.source_uri, pro_documents.source_uri), "
@@ -858,10 +880,13 @@ def _write_doc(conn, doc_id, sha, path, meta, xs, emb, settings, predicates, emi
         "vocab_mode=COALESCE(EXCLUDED.vocab_mode, pro_documents.vocab_mode), "
         "vocab_version=COALESCE(EXCLUDED.vocab_version, pro_documents.vocab_version), "
         "format=EXCLUDED.format, "
-        "business_areas=COALESCE(EXCLUDED.business_areas, pro_documents.business_areas)",
+        "business_areas=COALESCE(EXCLUDED.business_areas, pro_documents.business_areas), "
+        "tags=COALESCE(EXCLUDED.tags, pro_documents.tags), "
+        "source_id=COALESCE(EXCLUDED.source_id, pro_documents.source_id)",
         (doc_id, sha, str(path), meta.title, meta.doc_type,
          json.dumps(meta.model_dump(mode="json")), source_uri, version, source_modified,
-         vocab_name, vocab_mode, vocab_id, profiles.file_format(path), business_areas),
+         vocab_name, vocab_mode, vocab_id, profiles.file_format(path), business_areas,
+         tags, source_id),
     )
     if prev_latest:
         conn.execute(

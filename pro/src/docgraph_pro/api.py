@@ -47,6 +47,8 @@ _WRITE_PERMS = [
     ("POST", re.compile(r"^/resolve/semantic$"), "knowledge"),
     ("POST", re.compile(r"^/infer$"), "knowledge"),
     ("POST", re.compile(r"^/(ingest|enqueue|upload)$"), "pipeline"),
+    ("POST", re.compile(r"^/sources"), "pipeline"),
+    ("DELETE", re.compile(r"^/sources"), "pipeline"),
     ("POST", re.compile(r"^/sharepoint/(sources|sync)$"), "pipeline"),
     ("POST", re.compile(r"^/queue/[^/]+/retry$"), "pipeline"),
     ("POST", re.compile(r"^/documents/[^/]+/refine$"), "pipeline"),
@@ -164,7 +166,9 @@ class IngestBody(BaseModel):
     recursive: bool = False
     model: str | None = None
     areas: list[str] | None = None
-    over_budget_policy: str = "stop"
+    over_budget_policy: str | None = None
+    source: str | None = None
+    tags: list[str] | None = None
 
 
 class PromoteBody(BaseModel):
@@ -493,19 +497,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/ingest")
     def ingest(body: IngestBody):
         from . import areas as areas_mod
+        from . import sources as sources_mod
 
         with conn() as c:
+            src = sources_mod.get_source(c, name=body.source) if body.source else None
+            if body.source and not src:
+                raise HTTPException(400, f"unknown data source '{body.source}'")
+            sid = src["id"] if src else None
+            atags = body.areas if body.areas is not None else (
+                src["business_areas"] if src else None)
+            policy = body.over_budget_policy or (src["over_budget_policy"] if src else "stop")
             try:
-                tags = areas_mod.validate_tags(c, body.areas)
-                areas_mod.check_gate(c, tags, body.over_budget_policy)
+                tags = areas_mod.validate_tags(c, atags)
+                areas_mod.check_gate(c, tags, policy)
+                sources_mod.check_gate(c, sid, policy)
             except SystemExit as e:
-                raise HTTPException(409, str(e))
+                raise HTTPException(
+                    409 if "budget" in str(e) else 400, str(e))
         emitter = EventEmitter(app.state.settings)
         reports = ingest_paths(
             body.paths, app.state.settings,
             force=body.force, recursive=body.recursive, embedder=app.state.embedder,
             events=emitter, model_override=body.model,
-            areas=tags, over_budget_policy=body.over_budget_policy,
+            areas=tags, over_budget_policy=policy, source_id=sid, tags=body.tags,
         )
         return {"run_id": emitter.run_id, "reports": [vars(r) for r in reports]}
 
@@ -539,22 +553,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def enqueue(body: IngestBody, label: str | None = None, priority: int = 0):
         from . import queue
 
+        from . import sources as sources_mod
+
         try:
+            sid = None
+            if body.source:
+                with conn() as c:
+                    s = sources_mod.get_source(c, name=body.source)
+                if not s:
+                    raise HTTPException(400, f"unknown data source '{body.source}'")
+                sid = s["id"]
             return queue.enqueue(
                 body.paths, app.state.settings, recursive=body.recursive,
                 force=body.force, label=label, priority=priority,
                 model_override=body.model,
                 areas=body.areas, over_budget_policy=body.over_budget_policy,
+                source_id=sid, tags=body.tags,
             )
         except SystemExit as e:
-            raise HTTPException(409 if "over budget" in str(e) else 400, str(e))
+            raise HTTPException(409 if "budget" in str(e) else 400, str(e))
 
     @app.post("/upload")
     async def upload(files: list[UploadFile] = File(...),
                      relpaths: str = Form("[]"), label: str = Form(""),
                      force: bool = Form(False), vocab: str = Form(""),
                      vocab_mode: str = Form(""), model: str = Form(""),
-                     areas: str = Form("[]"), over_budget_policy: str = Form("stop")):
+                     areas: str = Form("[]"), over_budget_policy: str = Form(""),
+                     source: str = Form(""), tags: str = Form("[]")):
         """Browser folder upload: save files under the uploads dir (preserving
         relative paths), then enqueue them for the worker fleet."""
         from . import queue
@@ -584,18 +609,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(data)
             saved.append(str(dest))
+        from . import sources as sources_mod
+
         try:
             area_tags = json.loads(areas) if areas else []
+            doc_tags = json.loads(tags) if tags else []
         except json.JSONDecodeError:
-            area_tags = []
+            area_tags, doc_tags = [], []
         try:
+            sid = None
+            if source:
+                with conn() as c:
+                    s = sources_mod.get_source(c, name=source)
+                if not s:
+                    raise HTTPException(400, f"unknown data source '{source}'")
+                sid = s["id"]
             result = queue.enqueue(saved, settings, recursive=False, force=force,
                                    label=label or "browser upload",
                                    vocab_name=vocab or None, vocab_mode=vocab_mode or None,
                                    model_override=model or None,
-                                   areas=area_tags, over_budget_policy=over_budget_policy)
+                                   areas=area_tags or None,
+                                   over_budget_policy=over_budget_policy or None,
+                                   source_id=sid, tags=doc_tags or None)
         except SystemExit as e:
-            raise HTTPException(409 if "over budget" in str(e) else 400, str(e))
+            raise HTTPException(409 if "budget" in str(e) else 400, str(e))
         return {"saved": len(saved), **result}
 
     async def _sync_sharepoint_source(name: str):
@@ -1232,6 +1269,74 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     description=body.get("description", ""), actor="api")
             except SystemExit as e:
                 raise HTTPException(400, str(e))
+
+    @app.get("/sources")
+    def sources_list():
+        from . import sources
+
+        with conn() as c:
+            return sources.list_sources(c)
+
+    @app.get("/sources/usage")
+    def sources_usage(periods: int = 6):
+        from . import sources
+
+        with conn() as c:
+            return sources.source_usage(c, periods=periods)
+
+    @app.post("/sources")
+    def sources_set(body: dict):
+        from . import sources
+
+        with conn() as c:
+            try:
+                return sources.register(
+                    c, body.get("name", ""), kind=body.get("kind", "folder"),
+                    path=body.get("path", ""), tags=body.get("tags"),
+                    area_tags=body.get("areas"), budget_tokens=body.get("budget_tokens"),
+                    period=body.get("budget_period", "monthly"),
+                    warn_pct=int(body.get("warn_pct", 80)),
+                    policy=body.get("over_budget_policy", "stop"),
+                    vocab_name=body.get("vocab") or None,
+                    vocab_mode=body.get("vocab_mode") or None,
+                    model_override=body.get("model") or None, actor="api")
+            except SystemExit as e:
+                raise HTTPException(400, str(e))
+
+    @app.delete("/sources/{source_id}")
+    def sources_delete(source_id: int):
+        from . import sources
+
+        with conn() as c:
+            try:
+                return sources.delete_source(c, source_id, actor="api")
+            except SystemExit as e:
+                raise HTTPException(404, str(e))
+
+    @app.post("/sources/{source_id}/sync")
+    def sources_sync(source_id: int, full: bool = False):
+        from . import queue, sharepoint, sources
+
+        settings = app.state.settings
+        with conn() as c:
+            src = sources.get_source(c, source_id=source_id)
+            if not src:
+                raise HTTPException(404, "no such source")
+            try:
+                if src["kind"] == "sharepoint":
+                    row = next((s for s in db.sharepoint_sources(c)
+                                if s["id"] == src["sharepoint_source_id"]), None)
+                    if not row:
+                        raise HTTPException(404, "SharePoint connection missing")
+                    creds = sharepoint.credentials_from_env()
+                    return sharepoint.sync_source(
+                        c, settings, sharepoint.cfg_from_row(row, creds), full=full)
+                if not src["path"]:
+                    raise HTTPException(400, "source has no path to enqueue")
+                return queue.enqueue([src["path"]], settings, recursive=True,
+                                     label=f"source:{src['name']}", source_id=source_id)
+            except SystemExit as e:
+                raise HTTPException(409 if "budget" in str(e) else 400, str(e))
 
     @app.post("/documents/{doc_id}/refine")
     async def doc_refine(doc_id: str, methods: str = "standard,fine,verify", min_votes: int = 2):

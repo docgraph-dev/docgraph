@@ -40,6 +40,8 @@ CREATE TABLE IF NOT EXISTS pro_documents (
     vocab_version BIGINT,
     format TEXT,
     business_areas TEXT[],
+    tags TEXT[],
+    source_id BIGINT,
     ingested_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 -- idx_documents_source (source_uri, version DESC) is created in migrate()
@@ -192,6 +194,8 @@ CREATE TABLE IF NOT EXISTS pro_queue (
     model_override TEXT,
     business_areas TEXT[],
     over_budget_policy TEXT NOT NULL DEFAULT 'stop',
+    tags TEXT[],
+    source_id BIGINT,
     attempts INT NOT NULL DEFAULT 0,
     max_attempts INT NOT NULL DEFAULT 3,
     retry_after TIMESTAMPTZ,
@@ -632,6 +636,42 @@ CREATE TABLE IF NOT EXISTS pro_area_alerts (
     at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (area_id, period_start, kind)
 );
+
+CREATE TABLE IF NOT EXISTS pro_data_sources (
+    id BIGSERIAL PRIMARY KEY,
+    name TEXT UNIQUE NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'folder',
+    path TEXT NOT NULL DEFAULT '',
+    sharepoint_source_id BIGINT,
+    tags TEXT[] NOT NULL DEFAULT '{}',
+    business_areas TEXT[],
+    budget_tokens BIGINT,
+    budget_period TEXT NOT NULL DEFAULT 'monthly',
+    warn_pct INT NOT NULL DEFAULT 80,
+    over_budget_policy TEXT NOT NULL DEFAULT 'stop',
+    vocab_name TEXT,
+    vocab_mode TEXT,
+    vocab_version BIGINT,
+    model_override TEXT,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    last_run TIMESTAMPTZ,
+    last_status TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS pro_source_spend (
+    source_id BIGINT NOT NULL,
+    period_start DATE NOT NULL,
+    tokens BIGINT NOT NULL DEFAULT 0,
+    docs BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (source_id, period_start)
+);
+CREATE TABLE IF NOT EXISTS pro_source_alerts (
+    source_id BIGINT NOT NULL,
+    period_start DATE NOT NULL,
+    kind TEXT NOT NULL,
+    at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (source_id, period_start, kind)
+);
 """
 
 # Effective status at known_at: latest review wins, else the fact's own status.
@@ -931,6 +971,23 @@ def migrate(conn: Connection, dim: int) -> None:
         "CREATE INDEX IF NOT EXISTS idx_documents_areas "
         "ON pro_documents USING gin (business_areas)"
     )
+    for table in ("pro_queue", "pro_documents"):
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS tags TEXT[]")
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS source_id BIGINT")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_queue_source ON pro_queue (source_id) "
+        "WHERE status = 'queued'"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_documents_source_id ON pro_documents (source_id)"
+    )
+    # register existing SharePoint connections in the unified data-source registry
+    conn.execute(
+        "INSERT INTO pro_data_sources(name, kind, sharepoint_source_id, business_areas, "
+        "over_budget_policy) "
+        "SELECT name, 'sharepoint', id, business_areas, over_budget_policy "
+        "FROM pro_sharepoint_sources ON CONFLICT (name) DO NOTHING"
+    )
     conn.execute(
         "INSERT INTO pro_settings(key, value) VALUES ('vector_dim', %s) "
         "ON CONFLICT (key) DO NOTHING",
@@ -989,7 +1046,8 @@ def truncate_all(conn: Connection) -> None:
         "pro_vocabularies, pro_vocab_validations, pro_vocab_oov, pro_vocab_proposals, "
         "pro_vocab_links, pro_reference_triples, pro_reference_graphs, "
         "pro_sessions, pro_users, pro_models, pro_profile_trials, pro_run_profiles, "
-        "pro_area_alerts, pro_area_spend, pro_business_areas "
+        "pro_area_alerts, pro_area_spend, pro_business_areas, "
+        "pro_source_alerts, pro_source_spend, pro_data_sources "
         "RESTART IDENTITY CASCADE"
     )
     conn.commit()
@@ -1412,6 +1470,22 @@ def add_sharepoint_source(conn, name, backend, site_url, drive_id="", library=""
          vocab_version, tags or None, over_budget_policy),
     ).fetchone()
     conn.commit()
+    from . import sources
+
+    existing = sources.get_source(conn, name=name)
+    if existing:
+        # re-registering a connection must not wipe registry tags/budget
+        conn.execute(
+            "UPDATE pro_data_sources SET sharepoint_source_id=%s, business_areas=%s, "
+            "over_budget_policy=%s WHERE id=%s",
+            (row[0], tags or None, over_budget_policy, existing["id"]),
+        )
+        conn.commit()
+    else:
+        sources.register(conn, name, kind="sharepoint", area_tags=tags,
+                         policy=over_budget_policy, vocab_name=vocab_name or None,
+                         vocab_mode=vocab_mode or None, vocab_version=vocab_version,
+                         sharepoint_source_id=row[0], actor="cli")
     return row[0]
 
 

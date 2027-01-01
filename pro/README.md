@@ -145,7 +145,7 @@ Auth is Azure AD **app-only** (client credentials): register an app with Graph
 
     export DOCGRAPH_SP_TENANT_ID=... DOCGRAPH_SP_CLIENT_ID=... DOCGRAPH_SP_CLIENT_SECRET=...
 
-Register sources and sync (CLI, REST API, or the dashboard's Upload page):
+Register sources and sync (CLI, REST API, or the dashboard's Data Engineering page):
 
     docgraph-pro sharepoint-add --name policies --site-url https://contoso.sharepoint.com/sites/policy --folder Policies/2026 --vocab hr-vocabulary
     docgraph-pro sharepoint-add --name archive --backend onprem --site-url https://sp.corp/sites/hr --library "Shared Documents"
@@ -296,10 +296,27 @@ latency/day, the full daily table, top-cost documents, and a learning/graph cove
 card. 7/30/90-day selector, **CSV/JSON export** (`GET /metrics/daily/export`). The
 Overview page carries a last-7-days strip (docs/day, tokens/day, success rate, gate rate).
 
-## Business areas: cost attribution & token budgets
+## Data Engineering: sources, business areas & token budgets
 
-A company has multiple **business areas**; every data source is tagged with one or more
-so token cost is attributable to the area that owns the data.
+The dashboard's **Data Engineering** page consolidates every ingestion origin —
+SharePoint libraries, server/shared folders and browser upload batches — into one
+**data-source registry**. Each source carries **tags** (free-form labels for organizing
+and filtering), one or more **business areas** (cost ownership), an optional **token
+budget** on a calendar period, and a per-source over-budget policy. Sources are
+persistent and editable: revisit them to change tags/areas/budget, re-sync SharePoint
+or re-enqueue a folder, and watch spend vs budget.
+
+    docgraph pro source-add cardiology-library --kind folder --path /data/cardiology \
+        --tag medical --tag 2026 --area Cardiology --budget 20000000 --period monthly
+    docgraph pro source-list               # tags, areas, budgets, spend, last run
+    docgraph pro source-sync cardiology-library   # SharePoint sync / folder re-enqueue
+    docgraph pro source-usage --periods 6  # per-source spend history
+    docgraph pro source-rm cardiology-library
+    docgraph pro enqueue <folder> --source cardiology-library   # inherits its settings
+    docgraph pro ingest <file> --source cardiology-library --tag pilot
+
+A company has multiple **business areas**; area budgets attribute and cap cost per
+business unit:
 
     docgraph pro area-add Cardiology --budget 50000000 --period monthly --warn-pct 80
     docgraph pro area-list                 # current-period spend vs budget + state
@@ -308,27 +325,36 @@ so token cost is attributable to the area that owns the data.
     docgraph pro ingest <file> --area Cardiology
     docgraph pro sharepoint-add --name policy-library --site-url ... --area Cardiology
 
-- **Tagging**: SharePoint sources, enqueue batches, browser uploads and direct ingests
-  carry area tags (multi-select in the dashboard, `--area` repeatable in the CLI, `areas`
-  in the REST bodies). Tagging is **required once any area exists**; legacy untagged
-  documents report as **unattributed**. Tags flow queue → worker → `pro_documents`.
-- **Attribution**: a document's tokens are split **evenly** across its tags (remainder to
-  the first tag) and accumulated in an incremental per-period ledger (`pro_area_spend`)
-  at cost-flush time — budget checks stay O(areas), no usage-table aggregation at scale.
-- **Budgets**: each area has a token budget on a calendar period — **monthly / weekly /
-  daily** (per-area configurable, default monthly), reset automatically at the boundary.
-  Crossing the warn threshold (default 80%) raises an audited, once-per-period alert;
-  at 100% the area is **exceeded**.
+- **Source registry**: `pro_data_sources` holds every registered origin (kind `folder` /
+  `upload` / `sharepoint`) with tags, area tags, budget, policy, vocab/model defaults and
+  last-run status. SharePoint connections auto-register (and re-registering preserves
+  registry tags/budget); uploads register under their source name; `--source` on
+  enqueue/ingest inherits the source's settings unless explicitly overridden. Tags and
+  `source_id` flow queue → worker → `pro_documents`.
+- **Tagging**: area tags are **required once any area exists**; legacy untagged documents
+  report as **unattributed**. Free-form tags are optional labels for organizing/filtering.
+- **Attribution**: a document's tokens are split **evenly** across its area tags
+  (remainder to the first tag) into `pro_area_spend`, and counted **in full** against its
+  owning source in `pro_source_spend` — both incremental ledgers updated at cost-flush
+  time, so budget checks stay O(areas + sources), no usage-table aggregation at scale.
+- **Budgets**: areas and sources each may carry a token budget on a calendar period —
+  **monthly / weekly / daily** (configurable, default monthly), reset automatically at
+  the boundary. Crossing the warn threshold (default 80%) raises an audited,
+  once-per-period alert; at 100% the budget is **exceeded**.
 - **Enforcement is per data source**: `stop` (default) holds the source's new documents
-  at claim time when a tagged area is exceeded — queued, not claimed; in-flight documents
-  finish, and the hold releases automatically on the next period or a budget raise.
-  `warn` sources keep ingesting and only alert. Direct ingests over a stopped budget are
-  refused (CLI error / HTTP 409). The queue panel shows the held count.
-- **Surfaces**: Reports page — spend-vs-budget meters, state badges, per-period history,
-  unattributed bucket, **CSV export** (`GET /areas/usage?format=csv`); Admin page — area
-  create/edit (budget, period, warn %); `GET /areas` (all roles read) ·
-  `POST /admin/areas` (admin). Every budget alert is audited (`area_budget_warning` /
-  `area_budget_exceeded`).
+  at claim time when **either** a tagged area's budget **or** the source's own cap is
+  exceeded — queued, not claimed; in-flight documents finish, and the hold releases
+  automatically on the next period or a budget raise. `warn` sources keep ingesting and
+  only alert. Direct ingests over a stopped budget are refused (CLI error / HTTP 409).
+  The queue panel shows the held count.
+- **Surfaces**: Data Engineering page — source table (tags, areas, budget, spend, policy,
+  last run; edit / sync / delete), register/edit form, upload-with-registration, queue
+  status; Reports page — area spend-vs-budget meters, history, unattributed bucket,
+  **CSV export** (`GET /areas/usage?format=csv`); Admin page — area create/edit.
+  `GET /sources` · `GET /sources/usage` (all roles read) · `POST /sources` ·
+  `POST /sources/{id}/sync` · `DELETE /sources/{id}` (data_engineer/admin) ·
+  `GET /areas` · `POST /admin/areas` (admin). Every budget alert is audited
+  (`area_budget_*` / `source_budget_*`).
 
 **Access control (4 roles)** — set `DOCGRAPH_PRO_DASHBOARD_PASSWORD` (compose passthrough;
 keep it in gitignored `pro/.env`); on first start it bootstraps the **admin** account.
@@ -727,7 +753,8 @@ pages: **Overview** (live monitoring + last-7-days strip), **Knowledge Graph** (
 viewer), **Reports** (daily run-summary charts, cost leaderboard, CSV/JSON export),
 **Accuracy & Learning** (champion / drift / evaluations / routing / re-processing),
 **Review & Governance** (active-learning queue, aliases, dead-letter), **Vocabularies &
-Graphs** (taxonomy/reference-graph loading and browsing), and **Upload Documents**.
+Graphs** (taxonomy/reference-graph loading and browsing), and **Data Engineering**
+(consolidated data sources with tags, business areas and budgets, uploads, queue status).
 Set `DOCGRAPH_PRO_DASHBOARD_PASSWORD` to require login (signed session cookie; empty =
 open dev default).
 
@@ -806,7 +833,9 @@ FastAPI (`docgraph pro serve-api`), the same surface the dashboard uses.
 
 **Cost & reports** — `GET /usage?limit=` · `GET /metrics/daily?days=` ·
 `GET /metrics/daily/export?days=&format=csv|json` · `GET /metrics/coverage` ·
-`GET /areas` · `GET /areas/usage?periods=&format=csv|json` · `POST /admin/areas` (admin)
+`GET /areas` · `GET /areas/usage?periods=&format=csv|json` · `POST /admin/areas` (admin) ·
+`GET /sources` · `GET /sources/usage` · `POST /sources` · `POST /sources/{id}/sync` ·
+`DELETE /sources/{id}` (pipeline)
 
 **Vocabularies & reference graphs** — `POST /vocabularies` (multipart) ·
 `GET /vocabularies?all=` · `GET /vocabularies/{name}/terms?q=` ·
@@ -845,7 +874,7 @@ FastAPI (`docgraph pro serve-api`), the same surface the dashboard uses.
 | Self-learning | `learn` · `export-training` |
 | Self-improvement | `evaluations` · `promote` · `champion` · `routing` · `drift` · `review-queue` · `improve-cycle` · `auto-improve` |
 | Adaptive profiles | `profiles` · `profiles-learn` · `profiles-explore` · `profile-pin` · `profile-trials` |
-| Business areas | `area-add` · `area-list` · `area-usage` (+ `--area`/`--over-budget` on `ingest`/`enqueue`/`sharepoint-add`) |
+| Data engineering | `source-add` · `source-list` · `source-sync` · `source-usage` · `source-rm` · `area-add` · `area-list` · `area-usage` (+ `--source`/`--tag`/`--area`/`--over-budget` on `ingest`/`enqueue`) |
 | Users (RBAC) | `user-add` · `user-list` · `user-role` · `user-disable` · `user-password` |
 | Serve | `serve-api` · `serve-mcp` |
 

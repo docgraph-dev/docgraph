@@ -100,6 +100,6 @@ def test_upload_and_enqueue_api(conn, settings, monkeypatch, tmp_path):
         r2 = client.post("/upload", files=[("files", ("x.md", b"x", "text/markdown"))],
                          data={"relpaths": '["../evil.md"]'})
         assert r2.status_code == 400
-        # the professional shell + upload page are served
+        # the professional shell + data engineering page are served
         page = client.get("/dashboard")
-        assert "sidebar" in page.text and "Upload Documents" in page.text
+        assert "sidebar" in page.text and "Data Engineering" in page.text
